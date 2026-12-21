@@ -3,13 +3,23 @@ import Foundation
 enum WidgetSnapshotBuilder {
     static func make(
         registrations: [ScheduledAlarm], alarms: [UserAlarm], sessions: [UUID: WakeCheckSession],
-        pendingDisarmIDs: Set<UUID>, now: Date
+        pendingDisarmIDs: Set<UUID>, now: Date, evidence: AlarmWidgetEvidence = .init()
     ) -> WidgetSnapshot {
         let registered = Dictionary(grouping: registrations, by: \.id)
         var rings: [WidgetSnapshot.Ring] = []
+        let rows = alarms.filter { $0.type == .regular }.sorted(by: UserAlarm.orderedByTime).map {
+            evidence.row(for: $0, registrations: registrations, session: sessions[$0.id],
+                         pending: pendingDisarmIDs, now: now)
+        }
         for alarm in alarms where !alarm.isTryOut {
-            let bridges = alarm.activeOverride?.bridgeAlarmIDs ?? []
-            let ids = [alarm.id] + bridges
+            let ids = evidence.ownedIDs(for: alarm, registrations: registrations).filter { id in
+                if id == alarm.id || alarm.activeOverride?.bridgeAlarmIDs.contains(id) == true { return true }
+                // Identify a surviving bridge by both its owner and original date.
+                guard id != sessions[alarm.id]?.separateBackupID,
+                      let date = evidence.references[id]?.expectedFireDate,
+                      case .fixed(let registeredDate) = registered[id]?.first?.schedule else { return false }
+                return AlarmWidgetEvidence.sameOccurrence(date, registeredDate)
+            }
             let armedEdit = alarm.armedEditDate.map { $0 > now } == true
             let session = armedEdit ? nil : sessions[alarm.id]
             if let session {
@@ -46,6 +56,6 @@ enum WidgetSnapshotBuilder {
                 }
             }
         }
-        return WidgetSnapshot(publishedAt: now, rings: rings)
+        return WidgetSnapshot(publishedAt: now, rings: rings, rows: rows)
     }
 }

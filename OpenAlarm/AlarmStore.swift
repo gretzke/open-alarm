@@ -361,7 +361,7 @@ final class AlarmStore: ObservableObject {
         permissionStatus = permissionService.currentStatus()
         refreshLiveActivityAuthorizationStatus()
         load()
-        await refreshRemoteState()
+        let registrationsKnown = await refreshRemoteState()
         loadWakeCheckSessionsFromPersistence()
         // Stop may have cancelled the old weekly slot and failed both writes.
         let pending = persistence.loadPendingDisarmAlarmIDs()
@@ -375,7 +375,7 @@ final class AlarmStore: ObservableObject {
             load()
         }
         rebuildRuntimePhases(repairBridges: true)
-        sweepStaleBackstops()
+        sweepStaleBackstops(registrationsKnown: registrationsKnown)
         processPendingWakeCheckConfirmations()
         showWakeCheckConfirmationIfNeeded()
         await processPendingDisarmChallenges()
@@ -426,12 +426,14 @@ final class AlarmStore: ObservableObject {
         await extendNap(byMinutes: minutes, matchingID: napID)
     }
 
-    private func refreshRemoteState() async {
+    private func refreshRemoteState() async -> Bool {
         do {
             let remote = try alarmManager.alarms
             await applyRemoteAlarms(remote)
+            return true
         } catch {
             remoteStates = [:]
+            return false
         }
     }
 
@@ -459,7 +461,7 @@ final class AlarmStore: ObservableObject {
 
     // MARK: - Update Alarm
 
-    private func isRunning(
+    func isRunning(
         _ alarm: UserAlarm, ignoringSession: Bool = false, keepBridge: (UUID) -> Void = { _ in }
     ) -> Bool {
         let snapshot = (try? alarmManager.alarms) ?? (try? alarmManager.alarms)
@@ -467,22 +469,19 @@ final class AlarmStore: ObservableObject {
         // Recover a finished check only after a successful read.
         if ignoringSession && snapshot == nil { return true }
         let now = Date.now
-        var running = false
+        var references: [UUID: AlertReference] = [:]
         for id in [alarm.id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []) {
-            let reference = alertReferenceStore.reference(alarmKitID: id)
-            let due = snapshot == nil && reference?.isRecentlyDue(at: now) == true
-            let alerting = snapshot?.contains { $0.id == id && $0.state == .alerting } == true
-            let legacy = needsSnoozeMigration && !alarm.isNap && alarm.snoozeCount > 0
-                && reference.map { $0.expectedFireDate > now && $0.expectedFireDate.timeIntervalSince(now) <= 3600 } == true
-            if reference?.isPendingSnooze(at: now) == true || alerting || due || legacy {
-                if id != alarm.id { keepBridge(id) }
-                running = true
-            }
+            references[id] = alertReferenceStore.reference(alarmKitID: id)
         }
         let pending = persistence.loadPendingDisarmAlarmIDs()
-        return running || alarm.lifecycleState == .awaitingDisarmChallenge || disarmPresentation?.id == alarm.id
-            || (!ignoringSession && wakeCheckSessions[alarm.id] != nil)
-            || pending.contains { resolveParentAlarm(for: $0)?.alarm.id == alarm.id }
+        let state = AlarmRunningState(
+            alarm: alarm, registrations: snapshot, references: references,
+            pendingParents: Set(pending.compactMap { resolveParentAlarm(for: $0)?.alarm.id }),
+            session: ignoringSession ? nil : wakeCheckSessions[alarm.id], now: now,
+            awaitingMigration: needsSnoozeMigration
+        )
+        state.retainedBridges.forEach(keepBridge)
+        return !state.reasons.isEmpty || disarmPresentation?.id == alarm.id
     }
 
     private func cancelReplacedBridges(_ ids: Set<UUID>) {
@@ -565,19 +564,26 @@ final class AlarmStore: ObservableObject {
         await activateOverride(at: index, modifiedTime: (time.hour ?? alarm.hour, time.minute ?? alarm.minute))
     }
 
-    private func activateOverride(at index: Int, modifiedTime: (hour: Int, minute: Int)?) async {
+    private func activateOverride(
+        at index: Int, modifiedTime: (hour: Int, minute: Int)?,
+        widgetSkip: Date? = nil, now: () -> Date = { .now }
+    ) async {
         let alarm = alarms[index]
         guard alarm.isRepeating else { return }
         let kind: OverrideKind = modifiedTime == nil ? .skipNext : .modifyNext
         var retained = [UUID]()
-        let running = isRunning(alarm) { retained.append($0) }
+        let running = widgetSkip == nil && isRunning(alarm) { retained.append($0) }
         let result = BridgeDateCalculator.bridgeDates(
             hour: alarm.hour, minute: alarm.minute,
             repeatDays: alarm.repeatDays,
             overrideKind: kind,
             modifiedTime: modifiedTime,
-            referenceDate: .now
+            referenceDate: now()
         )
+        if let widgetSkip {
+            guard !running, AlarmWidgetEvidence.sameOccurrence(result.restoreAnchorDate, widgetSkip),
+                  min(result.restoreAnchorDate, widgetSkip).timeIntervalSince(now()) > AlarmWidgetEvidence.ringLead else { return }
+        }
 
         cancelReplacedBridges(Set(alarm.activeOverride?.bridgeAlarmIDs ?? []).subtracting(retained))
 
@@ -700,6 +706,82 @@ final class AlarmStore: ObservableObject {
         }
     }
 
+    // MARK: - Widget actions
+
+    private var widgetActionInProgress = false
+    private var widgetWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func performWidgetAction(
+        id: UUID, target: AlarmWidgetTarget, revision: String, occurrence: Date? = nil,
+        now: () -> Date = { .now }
+    ) async {
+        if widgetActionInProgress {
+            await withCheckedContinuation { widgetWaiters.append($0) }
+        }
+        widgetActionInProgress = true
+        defer {
+            if widgetWaiters.isEmpty { widgetActionInProgress = false }
+            else { widgetWaiters.removeFirst().resume() }
+        }
+
+        guard let stored = persistence.loadUserAlarmsIfReadable() else { return }
+        load(stored)
+        wakeCheckSessions = persistence.loadWakeCheckSessions()
+        guard let index = alarms.firstIndex(where: { $0.id == id && $0.type == .regular }) else { return }
+        let alarm = alarms[index]
+        guard permissionService.currentStatus() == .authorized, disarmPresentation?.id != id,
+              let before = try? alarmManager.alarms else { return }
+        // The row includes the shared running rule for this exact AlarmKit read.
+        guard let snapshot = try? persistence.widgetSnapshot(registrations: before, now: now(), storedAlarms: stored),
+              let row = snapshot.rows.first(where: { $0.id == id }),
+              row.revision == revision, row.allows(target),
+              !nearWidgetRing(alarm, registrations: before, now: now()) else { return }
+        if target == .skipNext {
+            guard let occurrence, let next = row.nextOccurrence,
+                  AlarmWidgetEvidence.sameOccurrence(next, occurrence) else { return }
+        }
+
+        let enabled = target == .on || target == .undoSkip
+        await setAlarmEnabled(at: index, enabled: enabled, skipNext: target == .skipNext,
+                              fromWidget: true, widgetSkip: target == .skipNext ? occurrence : nil, now: now)
+
+        // A plain cancellation can fail once. Retry only an unchanged,
+        // obsolete registration after checking the new state and ring window.
+        guard target != .on, disarmPresentation?.id != id,
+              let current = persistence.loadUserAlarmsIfReadable(), let saved = current.first(where: { $0.id == id }),
+              saved != alarm, saved.isEnabled == enabled, saved.isSkippingNext == (target == .skipNext),
+              let after = try? alarmManager.alarms,
+              let latest = try? persistence.widgetSnapshot(registrations: after, now: now(), storedAlarms: current),
+              latest.rows.first(where: { $0.id == id })?.state == .mismatch,
+              !nearWidgetRing(alarm, registrations: after, now: now()) else { return }
+        let obsolete = Set([id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []))
+            .subtracting(saved.activeOverride?.bridgeAlarmIDs ?? [])
+        for entry in after where obsolete.contains(entry.id) && entry.state == .scheduled {
+            if entry.id == id && enabled { continue }
+            guard before.contains(where: { $0.id == entry.id && $0.schedule == entry.schedule }) else { continue }
+            try? alarmManager.cancelAndRefreshWidget(id: entry.id)
+        }
+    }
+
+    private func nearWidgetRing(_ alarm: UserAlarm, registrations: [ScheduledAlarm], now: Date) -> Bool {
+        let backstop = BackstopSlotStore.backstopID(forParent: alarm.id, defaults: defaults)
+        let backup = wakeCheckSessions[alarm.id]?.separateBackupID
+        let owned = registrations.filter {
+            $0.id == alarm.id || $0.id == backstop || $0.id == backup
+                || alarm.activeOverride?.bridgeAlarmIDs.contains($0.id) == true
+                || alertReferenceStore.reference(alarmKitID: $0.id)?.parentAlarmID == alarm.id
+        }
+        return AlarmWidgetEvidence.nearRing(owned, now: now)
+    }
+
+    func editableAlarm(id: UUID) -> UserAlarm? {
+        guard let alarm = alarms.first(where: { $0.id == id && $0.type == .regular }),
+              disarmPresentation?.id != id, let registrations = try? alarmManager.alarms,
+              let snapshot = try? persistence.widgetSnapshot(registrations: registrations, now: .now),
+              snapshot.rows.first(where: { $0.id == id })?.state.running == false else { return nil }
+        return alarm
+    }
+
     // MARK: - Set Alarm Enabled
 
     func setAlarmEnabled(_ alarm: UserAlarm, enabled: Bool, skipNext: Bool? = nil) async throws {
@@ -713,21 +795,29 @@ final class AlarmStore: ObservableObject {
         load()
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
 
+        await setAlarmEnabled(at: index, enabled: enabled, skipNext: skipNext == true && alarm.isRepeating)
+    }
+
+    private func setAlarmEnabled(
+        at index: Int, enabled: Bool, skipNext: Bool, fromWidget: Bool = false,
+        widgetSkip: Date? = nil, now: () -> Date = { .now }
+    ) async {
+        let alarm = alarms[index]
         // Un-skip: toggling on while skip-next is active
         if enabled, alarms[index].activeOverride?.kind == .skipNext {
-            await clearOverrideAndRestore(alarmIndex: index)
+            await clearOverrideAndRestore(alarmIndex: index, fromWidget: fromWidget)
             backUpAlarmSettingsAfterLocalChange()
             return
         }
 
         // Skip-next: only for repeating alarms
-        if !enabled, skipNext == true, alarm.isRepeating {
-            await activateOverride(at: index, modifiedTime: nil)
+        if !enabled, skipNext, alarm.isRepeating {
+            await activateOverride(at: index, modifiedTime: nil, widgetSkip: widgetSkip, now: now)
             return
         }
 
         // Normal enable/disable
-        let running = enabled && isRunning(alarms[index])
+        let running = enabled && !fromWidget && isRunning(alarms[index])
         alarms[index].isEnabled = enabled
         if !enabled {
             if wakeCheckSessions[alarm.id]?.separateBackupID != nil, runtimePhases[alarm.id] == .awaitingWakeCheck {
@@ -1768,11 +1858,11 @@ final class AlarmStore: ObservableObject {
         await reconcileLateWrite(alarmID: alarm.id, reason: reason, written: config)
     }
 
-    private func clearOverrideAndRestore(alarmIndex index: Int) async {
+    private func clearOverrideAndRestore(alarmIndex index: Int, fromWidget: Bool = false) async {
         let alarm = alarms[index]
         let bridgeIDs = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
         var retained = [UUID]()
-        let running = isRunning(alarm) { retained.append($0) }
+        let running = !fromWidget && isRunning(alarm) { retained.append($0) }
         alarms[index].changedWhileRunning = running
         alarms[index].activeOverride?.bridgeAlarmIDs = retained
         if retained.isEmpty { alarms[index].activeOverride = nil }
@@ -2031,17 +2121,9 @@ final class AlarmStore: ObservableObject {
         for alarm in alarms where alarm.snoozeCount > 0 && !alarm.isNap {
             let bridges = alarm.activeOverride?.bridgeAlarmIDs ?? []
             for entry in registrations where entry.id == alarm.id || bridges.contains(entry.id) {
-                guard case .fixed(let date) = entry.schedule, date > now,
-                      wakeCheckSessions[alarm.id]?.backupID != entry.id,
-                      var ref = alertReferenceStore.reference(alarmKitID: entry.id), ref.isSnooze == nil,
-                      abs(ref.expectedFireDate.timeIntervalSince(date)) < 1 else { continue }
-                if entry.id != alarm.id {
-                    guard date.timeIntervalSince(now) <= 60 * 60, alarm.isRepeating, let override = alarm.activeOverride,
-                          !BridgeDateCalculator.rebuiltBridgeDates(
-                            hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,
-                            override: override, nextTriggerOverrideDate: alarm.nextTriggerOverrideDate, referenceDate: now
-                          ).contains(ref.expectedFireDate) else { continue }
-                }
+                guard var ref = alertReferenceStore.reference(alarmKitID: entry.id),
+                      AlarmRunningState.isLegacySnooze(entry, alarm: alarm, reference: ref,
+                                                       session: wakeCheckSessions[alarm.id], now: now) else { continue }
                 ref.isSnooze = true
                 alertReferenceStore.record(ref, alarmKitID: entry.id)
             }
@@ -2257,7 +2339,7 @@ final class AlarmStore: ObservableObject {
     // StopIntent → pendingDisarm → completeDisarmChallenge → state machine,
     // which handles deletion/re-arm. No cleanup needed on the hot path.
 
-    private func sweepStaleBackstops() {
+    private func sweepStaleBackstops(registrationsKnown: Bool = true) {
         let pendingDisarmIDs = persistence.loadPendingDisarmAlarmIDs()
 
         for (parentID, backstopID) in BackstopSlotStore.allSlots(defaults: defaults) {
@@ -2278,11 +2360,15 @@ final class AlarmStore: ObservableObject {
             IntentDiagnostics.log("AlarmStore backstop swept parent=\(parentID.uuidString) id=\(backstopID.uuidString)", defaults: defaults)
         }
 
+        // An unreadable registration list cannot prove that a bridge is gone.
+        guard registrationsKnown else { return }
         let activeIDs = Set(alarms.map(\.id)).union(pendingDisarmIDs)
             .union(alarms.flatMap { $0.activeOverride?.bridgeAlarmIDs ?? [] })
             .union(BackstopSlotStore.allSlots(defaults: defaults).values)
         alertReferenceStore.sweep(
-            keeping: activeIDs,
+            // Keep the owner of a bridge whose cancellation failed after
+            // the model dropped it, including across relaunch.
+            keeping: activeIDs.union(remoteStates.keys),
             existingParentAlarmIDs: Set(alarms.map(\.id))
         )
     }

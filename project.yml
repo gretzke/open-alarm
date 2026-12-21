@@ -48,6 +48,9 @@ targets:
       - path: OpenAlarm/Shared/AppRoute.swift
       - path: OpenAlarm/Models/WidgetSnapshot.swift
       - path: OpenAlarm/Scheduling/NextRingTimeline.swift
+      - path: OpenAlarm/Scheduling/AlarmRunningState.swift
+      - path: OpenAlarm/Scheduling/AlarmWidgetRow.swift
+      - path: OpenAlarm/Scheduling/AlarmListTimeline.swift
       - path: OpenAlarm/Services/WidgetSnapshotPublisher.swift
       - path: OpenAlarm/Scheduling/BridgeDateCalculator.swift
       - path: OpenAlarm/Scheduling/WidgetSnapshotBuilder.swift

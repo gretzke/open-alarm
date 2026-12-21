@@ -1,6 +1,7 @@
 import Foundation
 
 struct WidgetSnapshot: Codable, Equatable, Sendable {
+    static let alarmListKind = "com.gretzke.openalarm.widget.alarm-list"
     static let nextAlarmKind = "com.gretzke.openalarm.widget.next-alarm"
 
     struct Ring: Codable, Equatable, Sendable {
@@ -17,10 +18,11 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         var oneTimeReference: Date? = nil
     }
 
-    private(set) var version = 1
+    private(set) var version = 2
     let publishedAt: Date
     var rings: [Ring]
     var timeZoneIdentifier = TimeZone.current.identifier
+    var rows: [Row] = []
 }
 
 struct WidgetSnapshotStore: Sendable {
@@ -34,7 +36,7 @@ struct WidgetSnapshotStore: Sendable {
     func read() -> WidgetSnapshot? {
         guard let data = defaults.data(forKey: Self.key),
               let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data),
-              snapshot.version == 1 else { return nil }
+              snapshot.version == 2 else { return nil }
         return snapshot
     }
 

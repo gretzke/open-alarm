@@ -72,7 +72,8 @@ final class WidgetSnapshotPublisher {
                     let reference = previous ?? lastReadable
                     var next = try? await read()
                     next?.preserveReferences(from: reference)
-                    if forced || previous?.rings != next?.rings || previous?.timeZoneIdentifier != next?.timeZoneIdentifier {
+                    if forced || previous?.rings != next?.rings || previous?.rows != next?.rows
+                        || previous?.timeZoneIdentifier != next?.timeZoneIdentifier {
                         store.write(next)
                         reload()
                     }

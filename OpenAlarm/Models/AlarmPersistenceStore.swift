@@ -365,7 +365,9 @@ final class AlarmPersistence: Sendable {
 extension AlarmPersistence {
     // Widget reads must distinguish corrupt data from an empty collection.
     // Avoid the recovery writes of loadUserAlarms on this path.
-    func widgetSnapshot(registrations: [ScheduledAlarm], now: Date) throws -> WidgetSnapshot {
+    func widgetSnapshot(
+        registrations: [ScheduledAlarm], now: Date, storedAlarms: [UserAlarm]? = nil
+    ) throws -> WidgetSnapshot {
         func decode<T: Decodable>(_ key: String, fallback: T?) throws -> T {
             guard let object = defaults.object(forKey: key) else {
                 guard let fallback else { throw CocoaError(.fileReadNoPermission) }
@@ -375,7 +377,7 @@ extension AlarmPersistence {
             return try JSONDecoder().decode(T.self, from: data)
         }
         // Before first unlock even a migrated suite can look empty despite live registrations.
-        let alarms = try decode(userAlarmsKey, fallback: registrations.isEmpty ? [UserAlarm]() : nil)
+        let alarms = try storedAlarms ?? decode(userAlarmsKey, fallback: registrations.isEmpty ? [UserAlarm]() : nil)
         let sessions = try decode(wakeCheckSessionsKey, fallback: [WakeCheckSession]())
         let byID = Dictionary(sessions.map { ($0.alarmID, $0) }, uniquingKeysWith: { first, _ in first })
         guard byID.count == sessions.count else { throw CocoaError(.fileReadCorruptFile) }
@@ -383,13 +385,27 @@ extension AlarmPersistence {
         guard let raw = stored as? [String] else { throw CocoaError(.fileReadCorruptFile) }
         let pending = Set(raw.compactMap(UUID.init(uuidString:)))
         guard pending.count == raw.count else { throw CocoaError(.fileReadCorruptFile) }
-        let owners = Set(alarms.flatMap { [$0.id] + ($0.activeOverride?.bridgeAlarmIDs ?? []) })
+        guard Set(alarms.map(\.id)).count == alarms.count else { throw CocoaError(.fileReadCorruptFile) }
+        let evidence = widgetEvidence(alarms: alarms, registrations: registrations, pending: pending)
+        let owners = Set(alarms.flatMap { evidence.ownedIDs(for: $0, registrations: registrations) })
         guard !registrations.contains(where: {
             owners.contains($0.id) && $0.state == .scheduled && $0.schedule == nil
         }) else { throw CocoaError(.fileReadCorruptFile) }
         return WidgetSnapshotBuilder.make(
             registrations: registrations, alarms: alarms, sessions: byID,
-            pendingDisarmIDs: pending, now: now
+            pendingDisarmIDs: pending, now: now, evidence: evidence
         )
+    }
+
+    func widgetEvidence(
+        alarms: [UserAlarm], registrations: [ScheduledAlarm], pending: Set<UUID>
+    ) -> AlarmWidgetEvidence {
+        let store = AlertReferenceStore(defaults: defaults)
+        let ids = pending.union(registrations.map(\.id))
+            .union(alarms.flatMap { [$0.id] + ($0.activeOverride?.bridgeAlarmIDs ?? []) })
+        var evidence = AlarmWidgetEvidence(backstops: BackstopSlotStore.allSlots(defaults: defaults),
+                                           settings: loadDefaultSharedSettings())
+        for id in ids { evidence.references[id] = store.reference(alarmKitID: id) }
+        return evidence
     }
 }
