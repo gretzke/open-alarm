@@ -48,6 +48,53 @@ struct NextRingTimelineTests {
         #expect(NextRingResolver.rings(in: snapshot, after: first, calendar: london).isEmpty)
     }
 
+    @Test @MainActor func oneTimeTravelNeedsARegistrationAfterTheLocalOccurrence() async throws {
+        let london = try calendar("Europe/London")
+        let paris = try calendar("Europe/Paris")
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = WidgetSnapshotStore(defaults: defaults)
+        let alarm = wall(7, 0, weekly: false)
+        for (origin, destination, start, fire) in [
+            (paris, london, "2026-12-21T06:30:00Z", "2026-12-21T07:00:00Z"),
+            (london, paris, "2026-12-21T05:30:00Z", "2026-12-21T06:00:00Z")
+        ] {
+            let published = try instant(start)
+            let localFire = try instant(fire)
+            let now = localFire.addingTimeInterval(61)
+            let initial = WidgetSnapshot(publishedAt: published, rings: [alarm], timeZoneIdentifier: origin.timeZone.identifier)
+            let before = NextRingTimeline(snapshot: initial, now: published, calendar: destination)
+            #expect(before.entries.last == .init(date: localFire, state: .unavailable))
+            let stale = NextRingTimeline(snapshot: initial, now: now, calendar: destination)
+            #expect(stale.entries == [.init(date: now, state: .unavailable)])
+            var other = initial
+            other.rings.append(fixed(now.addingTimeInterval(120)))
+            #expect(NextRingTimeline(snapshot: other, now: now, calendar: destination).entries == stale.entries)
+
+            store.write(initial)
+            let publisher = WidgetSnapshotPublisher(store: store, read: {
+                WidgetSnapshot(publishedAt: now, rings: [alarm], timeZoneIdentifier: destination.timeZone.identifier)
+            }, reload: {})
+            await publisher.refresh().value
+            let fresh = try #require(store.read())
+            #expect(fresh.rings.first?.oneTimeReference == now)
+            #expect(fresh.timeZoneIdentifier == destination.timeZone.identifier)
+            let next = NextRingResolver.rings(in: fresh, after: now, calendar: destination)
+            #expect(next.first?.date == localFire.addingTimeInterval(86400))
+            let timeline = NextRingTimeline(snapshot: fresh, now: now, calendar: destination)
+            #expect(timeline.entries.first?.state == .rings(next))
+
+            let alert = ScheduledAlarm(id: alarm.alarmID, state: .alerting,
+                                       schedule: .relative(hour: 7, minute: 0, repeatDays: []))
+            let ringing = WidgetSnapshotBuilder.make(
+                registrations: [alert], alarms: [UserAlarm(id: alarm.alarmID)],
+                sessions: [:], pendingDisarmIDs: [], now: now
+            )
+            #expect(NextRingTimeline(snapshot: ringing, now: now, calendar: destination).entries.first?.state == .empty)
+        }
+    }
+
     @Test func berlinDaylightSaving() throws {
         let zone = try calendar("Europe/Berlin")
         for (start, early, normal) in [
@@ -111,7 +158,7 @@ struct NextRingTimelineTests {
         #expect(store.read() == nil)
         defaults.set(Data([0]), forKey: WidgetSnapshotStore.key)
         #expect(store.read() == nil)
-        defaults.set(Data(#"{"publishedAt":42,"rings":[],"version":2}"#.utf8), forKey: WidgetSnapshotStore.key)
+        defaults.set(Data(#"{"publishedAt":42,"rings":[],"version":2,"timeZoneIdentifier":"UTC"}"#.utf8), forKey: WidgetSnapshotStore.key)
         #expect(store.read() == nil)
         let snapshot = WidgetSnapshot(publishedAt: Date(timeIntervalSinceReferenceDate: 42), rings: [wall(7, 0)])
         store.write(snapshot)

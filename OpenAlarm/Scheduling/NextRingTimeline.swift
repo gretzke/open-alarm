@@ -9,6 +9,27 @@ struct NextRing: Equatable, Identifiable, Sendable {
 }
 
 enum NextRingResolver {
+    static func oneTimeDate(hour: Int, minute: Int, after reference: Date, calendar: Calendar) -> Date? {
+        calendar.nextDate(
+            after: reference, matching: DateComponents(hour: hour, minute: minute, second: 0),
+            matchingPolicy: .nextTime, repeatedTimePolicy: .first
+        )
+    }
+
+    // Only another AlarmKit read can tell whether a wake check was confirmed
+    // or a one-time registration survived a clock change across its ring time.
+    static func validUntil(_ snapshot: WidgetSnapshot, calendar: Calendar) -> Date? {
+        let changedZone = snapshot.timeZoneIdentifier != calendar.timeZone.identifier
+        return snapshot.rings.compactMap { ring -> Date? in
+            if let deadline = ring.startsAfter { return deadline }
+            guard changedZone, case .wallClock(let hour, let minute, let days) = ring.schedule,
+                  days.isEmpty else { return nil }
+            return oneTimeDate(
+                hour: hour, minute: minute, after: ring.oneTimeReference ?? snapshot.publishedAt, calendar: calendar
+            )
+        }.min()
+    }
+
     static func rings(in snapshot: WidgetSnapshot, after now: Date, calendar: Calendar) -> [NextRing] {
         var earliest: [UUID: NextRing] = [:]
         for ring in snapshot.rings {
@@ -21,12 +42,11 @@ enum NextRingResolver {
             case .wallClock(let hour, let minute, let days):
                 fixed = false
                 if days.isEmpty {
-                    date = calendar.nextDate(
-                        after: ring.oneTimeReference ?? snapshot.publishedAt,
-                        matching: DateComponents(hour: hour, minute: minute, second: 0),
-                        matchingPolicy: .nextTime, repeatedTimePolicy: .first
+                    date = oneTimeDate(
+                        hour: hour, minute: minute, after: ring.oneTimeReference ?? snapshot.publishedAt, calendar: calendar
                     )
                 } else {
+                    if let deadline = ring.startsAfter, now >= deadline { continue }
                     date = BridgeDateCalculator.nextOccurrences(
                         count: 1, hour: hour, minute: minute, repeatDays: days,
                         after: max(now, ring.startsAfter ?? now), calendar: calendar
@@ -64,7 +84,8 @@ struct NextRingTimeline: Sendable {
             reloadAt = now.addingTimeInterval(900)
             return
         }
-        let horizon = now.addingTimeInterval(48 * 3600)
+        let cutoff = NextRingResolver.validUntil(snapshot, calendar: calendar) ?? .distantFuture
+        let horizon = min(now.addingTimeInterval(48 * 3600), cutoff)
         var cursor = now
         var result: [Entry] = []
         while cursor < horizon && result.count < 11 {
@@ -75,7 +96,8 @@ struct NextRingTimeline: Sendable {
         }
         result.append(Entry(date: cursor, state: .unavailable))
         entries = result
-        reloadAt = min(now.addingTimeInterval(3600), cursor.addingTimeInterval(-300))
+        reloadAt = cursor == now ? now.addingTimeInterval(900)
+            : min(now.addingTimeInterval(3600), cursor.addingTimeInterval(-300))
     }
 }
 

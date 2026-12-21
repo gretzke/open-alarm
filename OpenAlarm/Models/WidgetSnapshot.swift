@@ -20,6 +20,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     private(set) var version = 1
     let publishedAt: Date
     var rings: [Ring]
+    var timeZoneIdentifier = TimeZone.current.identifier
 }
 
 struct WidgetSnapshotStore: Sendable {

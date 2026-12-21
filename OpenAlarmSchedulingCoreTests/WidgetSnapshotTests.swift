@@ -95,7 +95,7 @@ final class WidgetSnapshotTests: ActiveOccurrenceTestCase {
             XCTAssertEqual(try rings().count, occurrence.alarm.isRepeating ? 1 : 0)
             await store.completeDisarmChallenge(for: id)
             let session = try XCTUnwrap(store.wakeCheckSessions[id])
-            for time in [session.checkAt.addingTimeInterval(-1), session.checkAt, session.deadlineAt] {
+            for time in [session.checkAt.addingTimeInterval(-1), session.checkAt, session.deadlineAt.addingTimeInterval(-1)] {
                 let next = try rings(at: time)
                 XCTAssertEqual(next.count, occurrence.alarm.isRepeating ? 1 : 0)
                 if let ring = next.first {
@@ -113,6 +113,31 @@ final class WidgetSnapshotTests: ActiveOccurrenceTestCase {
                                Calendar.current.component(.minute, from: draft.time))
             }
         }
+    }
+
+    func testProjectionExpiresUnlessTheCheckIsConfirmed() async throws {
+        let occurrence = try await prepare(.repeating)
+        let store = occurrence.store
+        try await ring(occurrence)
+        try await stopForTasks(occurrence)
+        await store.completeDisarmChallenge(for: occurrence.id)
+        let deadline = try XCTUnwrap(store.wakeCheckSessions[occurrence.id]?.deadlineAt)
+        let before = deadline.addingTimeInterval(-1)
+        let published = try snapshot(at: before)
+        let timeline = NextRingTimeline(snapshot: published, now: before, calendar: .current)
+        XCTAssertEqual(timeline.entries.first?.state, .rings(try rings(at: before)))
+        XCTAssertEqual(timeline.entries.last, .init(date: deadline, state: .unavailable))
+        let stale = NextRingTimeline(snapshot: published, now: deadline, calendar: .current)
+        XCTAssertEqual(stale.entries, [.init(date: deadline, state: .unavailable)])
+        XCTAssertEqual(stale.reloadAt, deadline.addingTimeInterval(900))
+        XCTAssertTrue(try snapshot(at: deadline).rings.isEmpty)
+        XCTAssertTrue(try snapshot(at: deadline.addingTimeInterval(1)).rings.isEmpty)
+
+        await store.confirmWakeUpCheck(for: occurrence.id)
+        let confirmed = try snapshot(at: before)
+        XCTAssertNil(try XCTUnwrap(confirmed.rings.first).startsAfter)
+        let next = NextRingTimeline(snapshot: confirmed, now: deadline, calendar: .current)
+        XCTAssertEqual(next.entries.first?.state, .rings(try rings(at: deadline)))
     }
 
     func testDisabledDuringCheckDoesNotProjectAnotherRing() async throws {
@@ -220,10 +245,10 @@ extension WidgetSnapshotTests {
         XCTAssertNil(store.read())
     }
 
-    func testUnchangedOneTimeRegistrationKeepsItsFirstReference() async throws {
+    func testOneTimeReferenceSurvivesAReadFailureWithinTheRingMinute() async throws {
         let store = WidgetSnapshotStore(defaults: defaults)
         let early = Date(timeIntervalSinceReferenceDate: 0)
-        let late = early.addingTimeInterval(86400)
+        let late = early.addingTimeInterval(7 * 3600 + 60)
         let alarm = UserAlarm(trigger: .time(hour: 7, minute: 0))
         let first = try await makeStore([alarm])
         let source = try snapshot(at: early)
@@ -233,7 +258,7 @@ extension WidgetSnapshotTests {
             let attempt = await reads.increment()
             if attempt == 4 { throw CocoaError(.fileReadUnknown) }
             let now = attempt == 1 ? early : late
-            return .init(publishedAt: now, rings: source.rings)
+            return .init(publishedAt: now, rings: source.rings, timeZoneIdentifier: "UTC")
         }, reload: { reloads.continuation.yield() })
         await publisher.refresh().value
         await publisher.refresh().value
@@ -245,7 +270,10 @@ extension WidgetSnapshotTests {
         XCTAssertNil(store.read())
         await publisher.refresh().value
         let value = try XCTUnwrap(store.read())
-        XCTAssertTrue(NextRingResolver.rings(in: value, after: late, calendar: .current).isEmpty)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        XCTAssertEqual(value.rings.first?.oneTimeReference, early)
+        XCTAssertTrue(NextRingResolver.rings(in: value, after: late, calendar: utc).isEmpty)
         reloads.continuation.finish()
         var count = 0
         for await _ in reloads.stream { count += 1 }

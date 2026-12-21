@@ -48,7 +48,7 @@ final class WidgetSnapshotPublisher {
                     let reference = previous ?? lastReadable
                     var next = try? await read()
                     next?.preserveReferences(from: reference)
-                    if forced || previous?.rings != next?.rings {
+                    if forced || previous?.rings != next?.rings || previous?.timeZoneIdentifier != next?.timeZoneIdentifier {
                         store.write(next)
                         reload()
                     }
@@ -66,13 +66,23 @@ final class WidgetSnapshotPublisher {
 
 private extension WidgetSnapshot {
     mutating func preserveReferences(from previous: WidgetSnapshot?) {
+        var calendar = Calendar.current
+        if let zone = TimeZone(identifier: timeZoneIdentifier) { calendar.timeZone = zone }
         for index in rings.indices {
             let ring = rings[index]
-            guard case .wallClock(_, _, let days) = ring.schedule, days.isEmpty else { continue }
+            guard case .wallClock(let hour, let minute, let days) = ring.schedule, days.isEmpty else { continue }
             if let previous, let old = previous.rings.first(where: {
                 $0.alarmID == ring.alarmID && $0.schedule == ring.schedule
             }) {
-                rings[index].oneTimeReference = old.oneTimeReference ?? previous.publishedAt
+                let reference = old.oneTimeReference ?? previous.publishedAt
+                let fire = NextRingResolver.oneTimeDate(hour: hour, minute: minute, after: reference, calendar: calendar)
+                // Only scheduled one-time registrations reach the publisher.
+                // Keep the original anchor during the minute of the ring.
+                if let fire, publishedAt.timeIntervalSince(fire) <= 60 {
+                    rings[index].oneTimeReference = reference
+                } else {
+                    rings[index].oneTimeReference = publishedAt
+                }
             } else {
                 rings[index].oneTimeReference = publishedAt
             }

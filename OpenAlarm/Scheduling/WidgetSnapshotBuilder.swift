@@ -14,7 +14,7 @@ enum WidgetSnapshotBuilder {
                 // The parent ID is occupied by a wake-check backup. Only the
                 // regular weekly schedule can be projected past its deadline.
                 guard alarm.isRepeating, !alarm.isNap else { continue }
-                if alarm.isEnabled, alarm.activeOverride == nil {
+                if alarm.isEnabled, alarm.activeOverride == nil, now < session.deadlineAt {
                     rings.append(.init(
                         alarmID: alarm.id, isNap: false, name: alarm.name,
                         schedule: .wallClock(hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays),
