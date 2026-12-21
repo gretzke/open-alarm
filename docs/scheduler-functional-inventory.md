@@ -1,154 +1,140 @@
 # Scheduler functional inventory
 
-**Purpose:** Complete catalog of scheduler behavior as implemented today (2026-07-08), compiled from a full read of `AlarmStore.swift`, `AlarmStateMachine.swift`, `BridgeDateCalculator.swift`, `AlarmConfigurationBuilder.swift`, `AlarmDefinition.swift`, `AlarmModels.swift`, all intents, `ForceCloseAlarmManager`, and `OpenAlarmNotificationDelegate`. This is the requirements baseline for the state-machine consolidation refactor: every item here must either be preserved or explicitly dropped with a decision.
+## Rule 1. Changes during a running alarm
 
-Requirement IDs (`R-x.y`) are for referencing from the refactor plan.
+The current occurrence keeps its registration from the first ring through snoozes, tasks and the wake-up check. The app saves changes immediately. It reads the current settings when it presents tasks and schedules the next ring.
 
----
+| State | Change | Repeating alarm | One-time alarm |
+|---|---|---|---|
+| Ringing or snoozed | Defaults | The next regular ring uses the new settings. | The change creates no new ring. |
+| Ringing or snoozed | Edit | The edited schedule starts after completion. | Completion arms the edited time once. |
+| Tasks pending or open | Defaults or edit | The existing weekly registration stays until completion. Completion applies the change. | Defaults create no new ring. An edit arms one ring after completion. |
+| Check open | Defaults or edit | The backup stays. The new schedule starts after the check ends. | The backup stays. An edit survives further check cycles and arms one ring at the end. |
+| Any running state | Skip next or next time only | The current occurrence stays. Five future bridges replace the next weekly registration. | These actions require repeat days. |
+| Any running state | Switch off | The current ring or snooze stops. Future rings stop. An active check keeps its backup. | The same rule applies. |
+| Tasks or check open | Switch on again | Completion arms the regular schedule. | Completion arms one ring. |
+| Any running state | Delete | The alarm, bridges, check and backstop are removed. | The same rule applies. |
 
-## 1. Alarm model & invariants
+A bridge is a fixed AlarmKit registration for one future occurrence. After Stop, a weekly registration can coexist with a pending challenge. If the app never reopens, the backstop can ring again. The existing weekly registration still has its previous time and settings. A successful skip or next-time change leaves the five new bridges instead. Once the challenge and any check finish, the next ring uses the saved values.
 
-- **R-1.1** Three alarm types: `regular`, `nap(NapConfig)`, `tryOut`. Naps and try-outs are always `deleteAfterUse = true` (enforced by `AlarmTypePolicy.normalizeOnWrite`).
-- **R-1.2** Trigger is either `.time(hour, minute)` (wall-clock, optionally recurring) or `.fixed(Date)` (naps, try-outs, snoozed instances).
-- **R-1.3** Recurrence is `.none` or `.weekly([AlarmWeekday])`; weekdays always stored sorted by raw value. Non-empty repeat days forces `deleteAfterUse = false` (draft logic); setting `deleteAfterUse` clears repeat days.
-- **R-1.4** Persisted runtime state on each alarm: `isEnabled`, `snoozeCount`, `lifecycleState` (scheduled / alerting / awaitingDisarmChallenge / awaitingWakeCheck / completed), `nextTriggerOverrideDate`, `activeOverride`.
-- **R-1.5** Alarm names are trimmed on init and decode; empty name resolves to a localized default title at scheduling time; naps always use the localized nap label.
-- **R-1.6** Alarm list is always sorted by hour, then minute, then UUID string (stable display order).
-- **R-1.7** At most one nap exists at a time (creating a new nap deletes the existing one). At most one try-out exists at a time (same pattern).
-- **R-1.8** `AlarmDefinition.schedule` maps to AlarmKit: `.relative` with `.never` or `.weekly(localeWeekdays)`; `AlarmScheduleResolver` prefers `fixedTriggerDate` for nap/tryOut, wall-clock schedule otherwise.
+`AlarmStore.isRunning` checks the parent ID and its bridges. A future reference marked as a snooze or an alerting registration counts. If the read fails, an uncleared reference due less than 15 minutes ago also counts. A stored, pending or visible challenge or an open check counts independently. Only the matching bridge stays when an edit replaces the others. Recovery of an old check requires a successful read and ignores the session it evaluates.
 
-## 2. CRUD lifecycle
+## 1. Alarm model
 
-- **R-2.1** Create (regular / nap / try-out) requires AlarmKit authorization; requests it if not determined; throws `permissionDenied` otherwise. Alarm is persisted first, then scheduled via `.enabled` event through the state machine.
-- **R-2.2** Update replaces the alarm from a draft (preserving `id` and `createdAt`), **clears any active override**, cancels the old override's bridge alarms, persists, then routes `.updated`. During an active wake-check session it preserves `.awaitingWakeCheck` and only mutates the model (R-7.9).
-- **R-2.3** Delete cleans up, in order: pending-disarm entry, presented disarm UI, wake-check session + its notification, presented wake-check UI, then cancels the alarm's canonical AlarmKit ID **plus** any override bridge IDs on the model **plus** all IDs known to the current phase, and removes the alarm. Canonical and bridge IDs are cancelled even when the phase holds no IDs: during `.awaitingWakeCheck` the backup alarm is registered under the alarm's own UUID (R-7.4) and an override's remaining bridges can still be registered (R-4.3 wake-check wins over the override branch), and a stale `.idle` after an AlarmKit read failure must still clear the canonical registration. Deleting a nap also stops the nap Live Activity.
-- **R-2.4** Enable/disable toggle:
-  - Enabling while a skip-next override is active means "un-skip": clear override, cancel bridges, restore canonical schedule — except during an active wake-check session, when the backup slot remains intact until cycle end (R-7.9).
-  - Disabling with `skipNext == true` on a repeating alarm activates the skip-next override instead of a plain disable.
-  - Plain disable clears any override and cancels the canonical ID plus any override bridge IDs from the model, in addition to phase IDs; plain enable resets `snoozeCount`, sets `lifecycleState = .scheduled`, schedules. During a wake-check session these operations persist the model only; disabling an override also cancels its bridge IDs without touching the backup slot (R-7.9).
-- **R-2.5** Every mutation updates `updatedAt`, re-sorts, and persists the full alarm array.
+- R-1.1. The types are regular, nap and try-out. Naps and try-outs always delete after use.
+- R-1.2. A wall-clock trigger has an hour and minute. A fixed trigger has a date.
+- R-1.3. A regular alarm runs once or on sorted weekdays. Selecting repeat days clears delete after use. Selecting delete after use clears repeat days.
+- R-1.4. The model stores enabled state, snooze count, lifecycle state, the override, the next changed date and `changedWhileRunning`.
+- R-1.5. Names lose surrounding whitespace. Empty names use a localized title. Naps use the nap label.
+- R-1.6. The list sorts by hour, minute and UUID.
+- R-1.7. A new nap replaces the previous nap. The same limit applies to try-outs.
+- R-1.8. A regular schedule uses local time and optional weekly recurrence. Naps and try-outs use their fixed dates.
 
-## 3. Scheduling mechanics (AlarmKit interaction)
+## 2. Creating, editing and deleting alarms
 
-- **R-3.1** All scheduling goes through `AlarmManager.schedule(id:configuration:)` with the alarm's own UUID as the AlarmKit ID (bridges use their own UUIDs).
-- **R-3.2** Schedule failures retry exactly once after a `stop` + `cancel` of the same ID; second failure is logged and swallowed.
-- **R-3.3** Cancellation is always the `stop(id:)` then `cancel(id:)` pair.
-- **R-3.4** Canonical scheduling is skipped (with a warning) if the alarm still has an active override — bridge alarms own the schedule during an override.
-- **R-3.5** Alarm configurations (via `AlarmConfigurationBuilder`):
-  - Stop button always present; snooze button only when resolved settings allow another snooze (`canSnoozeAgain(currentCount:)`); snooze uses `.custom` behavior wired to `SnoozeIntent`.
-  - When snooze is enabled, `countdownDuration.postAlert` is set to the snooze interval — required for AlarmKit `.fixed` schedules to transition countdown → alerting after `stop()`.
-  - Snooze duration 0 is a 5-second testing sentinel.
-  - `forceDisableSnooze` parameter exists for callers to strip snooze.
-  - Metadata carries `source` (parent alarm UUID) and `isShadowTrial` (= isTryOut); tint is the brand cyan.
-  - Bridge configs use the **parent's** resolved settings and title but the **bridge's** UUID in Stop/Snooze intents; bridge snooze visibility is computed with the parent's `snoozeCount`, so a snoozed bridge that reached its limit re-alerts without the snooze button (D-15). A snooze press that cannot snooze (stale configuration) routes to the pending-disarm queue instead of silently stopping.
-  - Wake-check backup and force-close configs: fixed date, stop-only, no snooze.
-- **R-3.6** Every registration writes a per-AlarmKit-ID `AlertReference` before scheduling, including its immutable `alarmKitID → parentAlarmID` mapping. If canonical recurrence math cannot produce an expected fire date, it records `now` rather than leaving a registration unresolvable. Backstop registrations deliberately write under the parent key and preserve that same parent mapping while refreshing the fire date.
+- R-2.1. Creation requires AlarmKit authorization. The store saves the alarm before it sends the enabled event.
+- R-2.2. An edit keeps the ID and creation date. It replaces the draft fields and removes superseded bridges. Rule 1 determines when the new schedule starts.
+- R-2.3. Deletion clears the parent’s pending request, presentations, check, notification, ringtone history and backstop. Cancellation covers the parent, model bridges and IDs in the current phase. Deleting a nap stops its Live Activity.
+- R-2.4. Enabling a skipped alarm undoes the skip. Plain disable clears overrides. Rule 1 covers active occurrences. Switching on after a stopped ring or cancelled snooze can arm immediately.
+- R-2.5. The store reloads saved alarms before edits and settings replacements. It saves the full array after model changes.
 
-## 4. Firing pipeline (stop → disarm → outcome)
+## 3. AlarmKit registrations
 
-- **R-4.1** `StopIntent` is a `LiveActivityIntent` that runs in the app process and can launch the app invisibly behind the lock screen. It saves the fired ID in the shared pending-disarm set first so the request survives a crash. It stops the alarm, resolves the parent, updates the backstop and checks the next regular ring before posting `disarmChallengeRequested`. The final `continueInForeground(alwaysConfirm: false)` request can fail on a locked device, so the backstop protects the challenge.
-- **R-4.2** App (on notification or foreground) processes pending disarm IDs **one at a time**: resolves the parent alarm from the loaded model (canonical ID, then override bridge IDs), then falls back to the schedule-time registry's `parentAlarmID` only if that parent exists in the same loaded model snapshot. It marks `lifecycleState = .awaitingDisarmChallenge`, resets `snoozeCount`, and presents the disarm challenge UI with the alarm's resolved tasks. Pending disarm challenges are only presented while the app has a foreground-active scene and protected data is available; while locked or background-invisible the stop backstop loop keeps re-ringing. Unknown/stale entries encountered before a resolvable entry are drained in one invocation so they cannot starve a valid pending challenge. An already-presented challenge is never replaced (avoids sound-manager races).
-- **R-4.3** Challenge completion (`.challengeCompleted` through the state machine) branches, in priority order:
-  1. If the check is on, the alarm enters `.awaitingWakeCheck`. The store cancels the fired ID and starts a check. This also applies if the user switched off the alarm during the previous check.
-  2. Fired ID was a bridge of an active override → return to `.overrideActive` with the remaining bridge IDs (and refresh live bridge IDs from AlarmKit runtime).
-  3. A disabled alarm without an override enters `.idle`. The store cancels the fired ID, resets `snoozeCount` and sets `lifecycleState` to `.scheduled`. The alarm stays off with no registration. Skip-next keeps its bridges.
-  4. A repeating alarm resumes its canonical schedule unless an override is active. The store resets `snoozeCount` and sets `lifecycleState` to `.scheduled`.
-  5. The store cancels and deletes a `deleteAfterUse` alarm, including a nap or try-out.
-  6. A kept one-time alarm enters `.completed`. The store disables it and sets `lifecycleState` to `.completed`.
-- **R-4.4** Completion also removes every plausible pending-disarm key: the alarm ID, the resolved AlarmKit ID, and all bridge IDs of the alarm's override. Then the next pending disarm (if any) is processed.
-- **R-4.5** Stop events while already awaiting a disarm challenge or wake check are absorbed without state change (force-close alarm re-fires, backup alarm fires).
-- **R-4.6** Normal alarms, bridges, backups and backstops use the model-then-registry resolution order in R-4.2. A stale Snooze button at the limit follows the same steps. Tasks or a wake-up check require a new 30-second backstop. The intent retries once after stopping and canceling the new ID. It saves the new slot before canceling the previous backstop to avoid a gap in protection. Two failures leave the previous slot intact for app recovery. Without protection it clears only that parent's slot. If neither the model nor the registry identifies the alarm, Stop drops the pending ID and attempts cancellation of that ID only when the model contains alarms. A torn read can hide both records (D-3).
-  - While the intent or parent ID is pending, Stop checks enabled repeating alarms and skip-next alarms. A check with a future deadline, a future fixed registration or an existing weekly registration keeps its slot. R-6.6 covers bridges. If the read fails, Stop requires a positive snooze count, a check session or an exhausted override before it replaces the parent registration.
-  - To restore the regular ring, Stop stops and cancels the parent ID and schedules the regular time and weekdays under that ID. It reuses the current ringtone and leaves the last ringtone selection alone. One retry rechecks eligibility without requiring the evidence already used before the count reset.
-  - If the disarm ended, a live check appeared or the alarm or shared defaults changed during a successful write, Stop waits for the store to repair the slot. The store uses the current backup, override or regular schedule, including one-time edits. Without a store, Stop cancels only for a deleted or disabled alarm.
+- R-3.1. The regular schedule and wake-check backup share the alarm UUID. Bridges and backstops have their own UUIDs.
+- R-3.2. A normal schedule or bridge write retries once if the alarm still owns the registration. A failed settings replacement clears its own reference. It has no automatic retry.
+- R-3.3. Replacement stops and cancels the previous registration before scheduling. A late parent write checks the current model, settings and session. The store repairs the slot up to three times. It checks again after each write. A rejected duplicate must leave the winning registration intact.
+- R-3.4. An active override blocks a new regular schedule. A bridge write checks ownership after either attempt. If the bridge loses its owner, the store cancels it and ends the loop.
+- R-3.5. Stop is always available. Snooze appears when the settings and remaining allowance permit it. The post-alert countdown uses the snooze interval. A bridge uses the parent’s settings and title and its own intent ID. Backup and force-close alarms only offer Stop. Metadata identifies the parent and try-outs.
+- R-3.6. An alert reference records the expected date, ringtone and parent ID. Regular scheduling falls back to the current date if recurrence calculation fails. A backstop uses the parent key and preserves a newer pending snooze. Stop recovery keeps the occurrence tone.
+
+## 4. Stop and task completion
+
+- R-4.1. Stop saves the fired ID before silencing the alarm. It resolves the parent, updates the backstop and checks the next regular ring before notifying the app. A locked phone can prevent foreground presentation.
+- R-4.2. The app resolves the parent by direct ID, bridge ID or a reference to an existing alarm. It drops unresolved requests and presents one challenge at a time. Presentation requires an active scene and available protected data. The store resets the snooze count and reads the current tasks.
+- R-4.3. Completion starts a check if enabled. Otherwise it ends any previous check and applies Rule 1. An active override takes priority over an ordinary schedule. A disabled alarm stays off. A repeating alarm or an edited one-time alarm re-arms. A disposable alarm disappears. A kept one-time alarm switches off.
+- R-4.4. Completion clears the parent, fired ID and current bridge IDs from the pending set. It dismisses the challenge, clears its reference and processes the next request.
+- R-4.5. Another Stop can request tasks for a backup or backstop. A duplicate completion cannot start a second check.
+- R-4.6. Tasks or a wake check require a 30-second backstop. The intent retries once and preserves the previous slot until the replacement succeeds. Without protection it removes only this parent’s slot. An unresolved Stop cancels the ID only if the stored model contains alarms.
+
+Stop checks enabled repeating alarms and skipped occurrences while the intent or parent ID remains pending. A future check, marked snooze or future fixed registration keeps its slot. An existing weekly registration stays. R-6.6 covers bridges. If the read fails, Stop needs evidence of a prior snooze, a check or an exhausted override to replace the parent. It retries once after a failed write.
+
+If the model, settings or session change during a successful Stop write, the app repairs the current registration under R-3.3. Without a store, Stop cancels a late write only for an absent or disabled alarm.
 
 ## 5. Snooze
 
-- **R-5.1** Snooze runs entirely in `SnoozeIntent` (a `LiveActivityIntent`, app process): resolve parent by direct ID or bridge ID; unknown ID → just stop the AlarmKit alarm.
-- **R-5.2** Snooze allowance: `snoozeEnabled` and (`maxSnoozes == nil` → unlimited, else `snoozeCount < maxSnoozes`). Disallowed → stop the alarm (no snooze).
-- **R-5.3** A granted snooze increments `snoozeCount`, persists, and reschedules the **same AlarmKit ID** at `now + snoozeDuration` as a `.fixed` schedule (stop → cancel → schedule). For naps it also updates `fixedTriggerDate` and clears any pause state, then syncs the Live Activity.
-- **R-5.4** A granted snooze removes older pending requests for the same parent, including bridge and registry IDs. It resets an outstanding challenge state to scheduled. Removing a request also cancels the old backstop and clears an expired check with its grace and confirmation flags. A snoozed backup without an older request keeps its session. The fixed snooze replaces the weekly registration until Stop restores it under R-4.6. A later Stop requests its own challenge. If scheduling a repeating snooze fails, including on a bridge, the intent follows the snooze-limit path in R-4.6.
-- **R-5.5** Stop resets the snooze count for the next regular ring, including when later bridges remain. A live check or a future fixed parent registration keeps its count. The count also resets on enable, challenge start, challenge completion, check confirmation and override activation or restore.
-- **R-5.6** Snooze duration 0 = 5-second testing sentinel (applies in intent and config builder).
-- **R-5.7** On cold start, an AlarmKit alarm in `.countdown`/`.paused` state (or `.scheduled` with `snoozeCount > 0`) is reconstructed as phase `.snoozed`.
+- R-5.1. Snooze resolves the alarm or bridge ID. It stops an unknown ID.
+- R-5.2. Snooze requires an enabled setting and either no limit or a count below the limit. A press at the limit follows the disarm path in R-4.6.
+- R-5.3. The intent increments the count and saves a marked reference before cancelling the fired registration. It uses the same ID for a fixed date and keeps the occurrence ringtone.
+- R-5.4. A granted snooze removes older disarm requests for this parent. It cancels their backstop and clears any expired check and its grace and confirmation flags. A failed repeating snooze follows R-4.6. A repeating bridge restores the original fired reference for the challenge. Other failures clear the snooze reference.
+- R-5.5. Stop resets the count for the next regular ring. A future snooze or live check keeps its count. Future bridges receive a fresh allowance. A snoozed bridge uses the count for its current occurrence.
+- R-5.6. A zero snooze interval means five seconds.
+- R-5.7. A scheduled or counting-down parent with a future marked snooze appears as snoozed. A paused registration also appears as snoozed. Rule 1 uses the current AlarmKit read and the stored evidence.
 
-## 6. Override system (skip next / modify next)
+## 6. Skip next and next time only
 
-- **R-6.1** Overrides exist only for repeating alarms. Two kinds: `.skipNext`, `.modifyNext`.
-- **R-6.2** Activating an override cancels the canonical AlarmKit schedule and materializes **5 one-shot bridge alarms** with fresh UUIDs (rolling window per EC-002, so one failed restore doesn't lose future occurrences). During an active wake-check session the canonical backup slot is not canceled (R-7.9):
-  - Skip-next: compute 6 upcoming occurrences; bridges are occurrences 2–6; `restoreAnchorDate` = the skipped first occurrence; alarm shows as disabled (`isEnabled = false`) — the `isSkippingNext` state.
-  - Modify-next: compute 5 occurrences; bridges are [modified first occurrence] + occurrences 2–5. The modified first occurrence is the earliest modified wall-clock hour/minute on or after the first canonical occurrence's calendar day and strictly after the reference date; `restoreAnchorDate = max(canonical first, modified date)` (prevents restoring before the same-day canonical slot); `nextTriggerOverrideDate` = the modified date (drives display).
-- **R-6.3** Occurrence math (`BridgeDateCalculator`): wall-clock weekday/hour/minute via `calendar.nextDate(matching:.nextTime)` (DST-safe), searching strictly after `referenceDate + 1s` on creation, merging per-weekday streams in fire-date order. Bridge dates are strictly ascending; for `.modifyNext`, the first bridge is always strictly after `referenceDate`.
-- **R-6.4** Activating a new override first cancels any existing override's bridges. Editing the alarm clears the override entirely. Disabling clears it. Re-enabling during skip-next un-skips (R-2.4). While a wake-check session is active, restore cancels bridges only and leaves the backup slot intact (R-7.9).
-- **R-6.5** A bridge follows the normal firing flow. While the override remains active, completion returns to `.overrideActive` after any wake-up check, removes the consumed bridge and verifies the remaining IDs against AlarmKit. If the override has expired and no live bridge remains, completion restores the regular schedule even if Stop is still scheduling its backstop.
-- **R-6.6** Stop keeps the override until the restore anchor passes and no live bridge remains. A bridge needs a future alert reference and, when the AlarmKit read succeeds, a listed registration. A consumed bridge can still appear in the list. Stop clears the exhausted override and changed time, enables a skipped alarm and restores the weekly registration. It moves pending bridge requests and the fired reference to the parent so they survive reference expiry.
-  - On AlarmKit updates, `reconcileOverrides` restores an override past its anchor unless the alarm is ringing, snoozed, awaiting tasks or in a check. A pending or presented disarm also blocks this path. A modified bridge can fire at its restore anchor before Stop records the pending ID. The store therefore waits for bridge references due in the last 15 minutes. A positive snooze count extends protection up to 65 minutes ahead because Snooze can move the reference by up to 60 minutes. With a zero count, a future reference belongs to a sibling and a failed sibling schedule must not suppress a regular ring. A failed bridge retry clears its reference. Older references can still delay restoration within these windows. It clears the override, enables a skipped alarm, resets the count and saves the scheduled state. It cancels the bridges and registers the regular schedule. It reloads after scheduling and reads pending IDs for each alarm because Stop can write a pending ID for another alarm during that suspension.
-- **R-6.7** If a bridge rings or is snoozed under R-11.2, a defaults change leaves all its alarm’s bridges in place. The remaining bridges keep their settings until restore. Otherwise the store cancels the old bridges and schedules new ones with fresh UUIDs. It keeps `nextTriggerOverrideDate` and `restoreAnchorDate` unchanged. For modify-next, a future modified date comes first. For both kinds of override, regular occurrences strictly after both the current time and the restore anchor fill the remaining slots. During a wake-check session it rebuilds the bridges without changing the phase or backup (R-7.9).
-- **R-6.8** Cold-start phase reconstruction for overridden alarms: bridge in `.alerting` → alerting; bridge `.paused` → snoozed; otherwise `.overrideActive` filtered to bridges that still exist in AlarmKit runtime. The canonical ID is expected NOT to be registered while an override is active.
+- R-6.1. Both actions require repeat days. A former bridge can remain attached while a converted one-time alarm finishes. Replacement drops that mapping before calculating a schedule.
+- R-6.2. Skip uses occurrences two through six. The alarm appears off until the skipped date, which is the restore anchor. A modified occurrence uses the requested time on the first regular day or a later day if that time has passed. The anchor is the later of the original and modified times. The next four regular dates complete the window.
+- R-6.3. The calculator merges weekly dates in local time. At a clock change it uses the first repeated time or the transition instant for a missing time. The intended weekday determines the following week.
+- R-6.4. Changing or removing an override follows Rule 1. A scheduled weekly registration after Stop gives way to new bridges. The current backup stays.
+- R-6.5. After completion, the store rebuilds remaining bridges with current settings and fresh IDs. It keeps a future modified date and fills the window after the anchor. An exhausted override restores the regular schedule instead.
+- R-6.6. Stop treats an override as exhausted when the anchor passes and no future bridge remains. A future reference requires a listed ID if the read succeeds. Stop moves retired pending bridge IDs and the fired reference to the parent. It enables a skipped alarm and restores the weekly schedule.
+- R-6.7. An ordinary AlarmKit update can restore the regular schedule after the anchor. It applies Rule 1 and waits for bridge references due in the last 15 minutes in case Stop still has to record a request. Restoration saves the model before scheduling and reloads after the write.
+- R-6.8. Phase reconstruction recognizes alerting and paused bridges. Otherwise it collects the live bridge IDs.
 
-## 7. Wake-up check
+## 7. Wake-up checks
 
-- **R-7.1** Completing the tasks starts a check if the resolved settings enable it. This also applies after a bridge or backup rings. Each new cycle increments the session counter. If the check is off, completion ends any previous session before it applies R-4.3. It cancels the notification and backup before removing the session, even when a bridge rings first. It clears pending confirmation and grace tracking and closes the confirmation screen for that alarm.
-- **R-7.2** Session (`WakeCheckSession`, persisted): `checkAt = now + checkDelay`, `deadlineAt = checkAt + responseTimeout`, cycle counter, notification ID `wakecheck.<alarmID>.<cycle>`. Starting a new session cancels the previous cycle's notification, clears grace tracking and pending-confirm-UI state for the alarm.
-- **R-7.3** Timing policy: check delay clamped to 1–60 min; response timeout min 1 min; `0` is a 5-second testing sentinel for both. Values are clamped at construction, decode, and use.
-- **R-7.4** With notification permission the store schedules a local notification for `checkAt` with an "I'm awake" action in the category registered at launch. Regardless of notification permission it stops and cancels the parent registration before scheduling a backup under that ID for `deadlineAt`. Without confirmation the full alarm rings again and starts a new Stop, challenge and wake-up check cycle. Stop on the backup can restore the weekly registration while the session and tasks remain pending. Confirming while those tasks are visible keeps that weekly registration.
-- **R-7.5** Confirmation surfaces:
-  - Notification tap or "I'm awake" action → delegate persists the alarm ID into a pending-confirm-UI set and posts an in-process notification.
-  - Foreground presentation of the wake-check notification is suppressed (app shows its own UI instead).
-  - In-app: pending IDs are shown one at a time, but only once `checkAt` has passed — if early, a `Task.sleep` reschedules the presentation at `checkAt`. Presentation requires a foreground-active scene and protected data, including the delayed `Task.sleep` path.
-  - On app open, any session past `checkAt` but before `deadlineAt` presents the confirmation UI even without a notification tap, subject to the same foreground-active scene plus protected-data gate.
-  - Stale pending-confirm IDs (no session) are dropped.
-- **R-7.6** Grace period: if the app is opened from a notification tap with less than 60s remaining (but more than 0), the deadline extends once to `now + 60s`, the backup alarm is rescheduled, and the alarm ID is marked in a persisted grace set so force-quit cannot re-extend. Grace tracking clears on confirm and on new session.
-- **R-7.7** Confirm (`.wakeCheckConfirmed(modifiedDuringSession:)`): cancel notification + backup alarm, remove session and pending-confirm ID, dismiss UI, then branch: active override → `.overrideActive` (bridges untouched); disabled → `.idle` with no re-registration; repeating → re-arm canonical; an enabled edited one-shot (`modifiedDuringSession == true`) → re-arm canonical; deleteAfterUse/nap/tryOut → delete; kept one-shot → `.completed` + disabled. Snooze reset and `lifecycleState` updated in all kept branches.
-- **R-7.8** The global switch disables wake-up checks in global, nap and custom settings. It cancels sessions, notifications and backups and clears pending confirmations. An enabled one-time alarm without an override or an edit finishes under R-7.7. If a disarm is pending or open, the challenge finishes the alarm instead. The switch finishes eligible alarms before it re-arms repeating alarms and edited one-time alarms. It checks that each alarm is still enabled and has no override or session before it schedules it.
-- **R-7.9** During a check, edits, enable or disable actions and override changes set `modifiedDuringSession`. They leave the backup under the alarm UUID. A defaults change leaves the flag and backup intact, even when the backup rings. The global switch ends the session under R-7.8. Outside a session, R-11.2 protects the current occurrence. Confirmation uses the current settings and applies R-7.7. A new cycle starts with a clear flag. Deletion tears down the session. The store cancels stale notification writes. After a late backup write, it restores the current cycle’s backup or the schedule that confirmation selected. It cancels the registration if the alarm is gone or no schedule remains.
-- **R-7.10** Wake-check requires notification permission: `featureRequirements` marks it; a launch-time prompt is shown if permission is denied while any alarm has wake-check enabled.
-- **R-7.11** On load, the store removes sessions for deleted alarms and cancels their notifications. On app open, it processes pending disarms first. It applies R-7.7 to a leftover session if the alarm's resolved settings turn the check off and the deadline passed more than 15 minutes ago. This requires a successful AlarmKit read. The store keeps the session if the alarm or a bridge is ringing, snoozed, or waiting for tasks to finish.
+- R-7.1. Completing the tasks starts a check only when the current settings request one. The store cancels the previous notification and clears grace and confirmation flags.
+- R-7.2. A session stores the alarm ID, cycle, check time, deadline, notification ID and ringtone. Each further cycle increments the counter. Rule 1 applies across cycles.
+- R-7.3. The delay ranges from 1 to 60 minutes. The response timeout has a one-minute minimum. R-15 covers zero values.
+- R-7.4. With permission the app schedules a notification at the check time. It replaces the parent registration with a fixed backup at the deadline regardless of notification permission. Stopping the backup can restore the weekly registration during tasks.
+- R-7.5. A tap or confirmation action queues the alarm ID. The app suppresses foreground notification display. It shows one confirmation at a time once due and drops requests without a session. Opening the app during the response window also shows the confirmation.
+- R-7.6. A notification tap with less than 60 seconds remaining extends the deadline once to 60 seconds from now. The app reschedules the backup and persists the grace flag.
+- R-7.7. Confirmation ends the session and removes the notification, backup and confirmation UI. Pending tasks still require completion. The store preserves a restored weekly registration during those tasks. Otherwise it applies R-4.3 without starting a new check.
+- R-7.8. The global switch disables checks in global, nap and custom settings. An open check continues until confirmation or completion of the next tasks with checks disabled.
+- R-7.9. Edits and overrides follow Rule 1. Deletion ends the session. A late initial backup write follows R-3.3.
+- R-7.10. A launch prompt can request notification permission when an alarm requires it.
+- R-7.11. Loading removes sessions for deleted alarms. On app open the store processes pending tasks first. If checks are disabled and the deadline is more than 15 minutes past, it recovers a leftover session under Rule 1.
 
-## 8. Disarm challenges & force-close protection
+## 8. Challenge protection
 
-- **R-8.1** The challenge uses `tasks: [AlarmTask]` from resolved settings (dummy or math with difficulty and count). Stop leaves the challenge pending even when it restores the regular ring. The app presents pending challenges under R-4.2 and advances the lifecycle through `completeDisarmChallenge`. A later snooze can retire an older request under R-5.4.
-- **R-8.2** While a challenge is active, `ForceCloseAlarmManager` maintains a rolling one-shot AlarmKit alarm ~20s out, rescheduled every 10s (new UUID each time, previous canceled only after the new one is registered — no gap). Force-closing the app therefore causes the alarm to re-fire. The current force-close ID is persisted in a shared per-parent backstop-slot dictionary. `StopIntent`, the app-side stale-slot sweep, and challenge cleanup only operate on the parent alarm's own slot. Completion retries a failed stop/cancel pair once; if it still fails, its slot is retained for the app-open sweep instead of being falsely cleared. A stale rolling registration restores the parent alert reference to the surviving registration's fire date after cancellation.
-- **R-8.2a** Challenge-view disappearance is not evidence of completion and must never terminally cancel the backstop: on iOS 26.5 a force-quit tears down the scene (running `onDisappear`) before killing the process, and a terminal cancel there erased the protection (field bug 2026-07-22). `onDisappear` therefore only **suspends** the manager (stops the timer, blocks queued ticks via a suspended flag, bumps the generation so an in-flight schedule self-cancels through the stale-generation guard) while the current registration and its slot stay live. Terminal cancellation happens only in `complete()` → `stop()` before dismissal. Registrations surviving a suspend are reaped by R-8.3 orphan clear or the app-open sweep; if the process dies instead, the surviving registration re-fires (desired). Because `onDisappear` no longer double-checks the slot, the late-backstop-write race (a `StopIntent` slot write landing after a fast completion — the write has no cycle guard) is closed by a two-sided handshake instead: `StopIntent` re-reads pending-disarm after its slot write and revokes its own backstop when the cycle already ended, and `completeDisarmChallenge` revokes any slot survivor after final state is written (the manager's own registration was already stopped by `complete()`, so slot content there is by definition a late write). One side always observes the other's completed write; D-3 torn reads remain the accepted residual.
-- **R-8.3** On challenge UI appear, an orphaned persisted force-close alarm for that parent from a previous crash/force-quit is adopted as the current registration until its replacement is successfully registered. Only then is the orphan canceled and the slot overwritten; if the first replacement schedule fails, the orphan and slot survive. Other parents' slots are left untouched.
-- **R-8.4** During a challenge, `TaskSoundManager` plays a looping alarm sound (bundled `alarm_sound.caf`/`.mp3`, falling back to the system alarm sound) through an active `.playback` audio session, so the alarm keeps sounding **even when the app is minimized or the screen is locked**.
-- **R-8.5** System volume is forced to the alarm level for the duration of the challenge: a hidden off-screen `MPVolumeView` slider sets the volume, a KVO observer on `outputVolume` reverts user changes, and a 0.2s polling timer catches held-down hardware volume buttons that KVO misses. The user cannot silence the challenge by turning the volume down. The level is configurable per settings cascade via `AlarmVolumeSettings.targetPercent` (default 20%, clamped 0–100; added upstream 2026-05). (Intentional anti-circumvention behavior — accepted App Store review risk; uses `MPVolumeView`'s internal slider.)
-- **R-8.6** Playback self-heals: it resumes on `didBecomeActive` (return from background), after audio interruptions end, after route changes (0.1s delay), and after media-services resets; `play()` success is verified 0.5s later with up to 3 retries because playback can silently fail before the session is routed.
-- **R-8.7** Stopping the challenge sound tears everything down (player, KVO, polling timer, notification observers, hidden volume view) and deactivates the audio session notifying other apps. The system volume is intentionally **not** restored to its pre-challenge value (it stays at the alarm level).
+- R-8.1. The visible challenge uses the alarm’s resolved tasks. A pending request survives restoration of the weekly registration.
+- R-8.2. During a challenge the force-close manager schedules a one-shot alarm about 20 seconds ahead. It replaces it every 10 seconds. Each parent has its own slot. A replacement must succeed before the previous alarm is cancelled.
+- R-8.2a. A disappearing view suspends refreshes and leaves the backstop in place. Completion stops it. Stop checks the pending IDs again after scheduling. Completion revokes a late backstop and retries cancellation once. A failed cancellation leaves the slot for the next sweep.
+- R-8.3. A new challenge adopts an existing orphan for that parent until a replacement succeeds.
+- R-8.4. The challenge loops the alarm sound in a playback audio session, including while locked or minimized.
+- R-8.5. The challenge pins system volume to the configured target through a volume view, observation and a timer. The default target is 20 percent.
+- R-8.6. Playback resumes on activation, after interruptions, after route changes and after media service resets. The manager checks playback after half a second and retries up to three times.
+- R-8.7. Stopping removes the player, observers, timer and volume view. The session deactivates and leaves the system volume at the alarm level.
 
-## 9. Naps
+## 9. Naps and controls
 
-- **R-9.1** Create: duration in minutes → `.fixed(now + duration)`; duration 0 = 5-second testing sentinel; replaces any existing nap; settings resolve against nap defaults (see R-11).
-- **R-9.2** Pause: capture `remainingSeconds` into `pausedRemainingSeconds`, cancel the AlarmKit alarm (`.disabled` event). Resume: new target `now + remaining`, clear pause, reschedule (`.enabled` event).
-- **R-9.3** Extend (+minutes): adds to `durationMinutes`; if paused, extends `pausedRemainingSeconds` only (no reschedule); if running, pushes `fixedTriggerDate` and reschedules (`.updated`).
-- **R-9.4** All nap mutations sync the nap countdown Live Activity; delete stops it.
-- **R-9.5** Same operations are available from the Live Activity via `LiveActivityIntent`s (app process): `NapExtendIntent`, `NapPauseIntent`, `NapResumeIntent`, `NapDeleteIntent` — each loads persistence, mutates, saves, stops/cancels/schedules AlarmKit directly, and syncs/stops the Live Activity. `NapDeleteIntent` also removes its pending-disarm entry and clears/stops/cancels that nap's per-parent backstop slot. Missing nap → the Live Activity is stopped.
-- **R-9.6** Deep link: `openalarm://nap/extend?minutes=N[&id=UUID]` extends the active nap (ID match optional but enforced when present).
-- **R-9.7** Nap snooze (via SnoozeIntent) moves `fixedTriggerDate` and clears pause state (R-5.3).
-- **R-9.8** `openalarm://alarm/new` and `openalarm://nap/new` open the corresponding editor. The Control Center buttons request the same screens. Neither route saves or schedules anything. A running or paused nap or a nap with a wake check keeps the Nap control on the Alarm tab. The app drops requests during onboarding, ringing, pending or open tasks, a due wake check, a permission prompt or another presentation. The app also drops routes if it cannot read AlarmKit. Requests expire after 60 seconds.
+- R-9.1. A nap uses a fixed date based on its duration. It replaces the previous nap.
+- R-9.2. Pause saves the remaining seconds and cancels the registration. Resume schedules from the saved duration.
+- R-9.3. Extension adds minutes to the duration. It updates the remaining seconds while paused or moves the fixed date and reschedules while active.
+- R-9.4. Nap changes sync the countdown Live Activity. Deletion stops it.
+- R-9.5. Live Activity intents load, change and save nap state. They schedule or cancel the alarm and update the activity. Deletion clears the pending request and backstop.
+- R-9.6. The link `openalarm://nap/extend?minutes=N[&id=UUID]` extends the active nap. A supplied ID must match.
+- R-9.7. Snooze moves the nap’s fixed date and clears its pause state.
+- R-9.8. The links `openalarm://alarm/new` and `openalarm://nap/new` and the Control Center buttons request an editor. They create no registration. A running or paused nap or a nap with an open check blocks the nap editor. The app drops routes during onboarding, ringing, pending or visible tasks, a due check, a permission prompt or another presentation. An AlarmKit read failure also blocks routing. Requests expire after 60 seconds.
 
-## 10. Try-out alarms
+## 10. Try-outs
 
-- **R-10.1** `scheduleTryOut(sharedSettings:after:)`: one-shot `.fixed(now + seconds)` alarm with a snapshot of the provided settings as custom settings, `deleteAfterUse`, replacing any existing try-out. Metadata flags it `isShadowTrial`. Runs the full firing pipeline (including tasks/wake-check per its settings) and deletes itself at the end.
+- R-10.1. A try-out uses a fixed date and custom settings. It replaces the previous try-out, follows the normal firing flow and deletes after use.
 
-## 11. Settings cascade
+## 11. Settings
 
-- **R-11.1** Resolution order per alarm: `.custom(settings)` wins; `.useDefault` resolves to nap defaults for naps (if set) else global defaults; nap defaults `nil` means "use global".
-- **R-11.2** A defaults change reschedules enabled, unpaused `.useDefault` alarms. Global changes skip naps with separate defaults. Nap changes apply only to naps. The store reloads saved alarms before it looks up each alarm. The global wake-up check switch also reloads them before it changes any alarm.
-  - Outside a wake-check session, a ringing alarm or a snoozed regular alarm keeps its registration. This also applies when the global switch changes the defaults. The store checks the alarm or each bridge (R-6.7). An alerting phase counts as a ring. For a fire time less than 15 minutes ago, the store checks that AlarmKit still lists that ID. If the read fails, it assumes the alarm is ringing.
-  - For a regular alarm with a positive snooze count, the store recognizes a fire time less than 65 minutes ahead as a snooze. The snooze intent records that time before it stops the ring and clears the reference if scheduling fails. A failed settings change or final bridge attempt clears its reference only if it still matches the attempt. A snoozed nap stores its snooze time as its trigger. The store registers it again at that time with the new settings.
-  - A preserved registration keeps its appearance and sound. Further snoozes and the wake-check backup reuse the recorded ringtone. Tasks, wake-up checks and snooze limits use current settings. A repeating alarm takes the new settings when it re-arms.
-  - During a pending or open disarm, the store skips one-time alarms and reschedules the next occurrence of repeating alarms. The tasks and backstop stay in place. An explicit edit or an off and on cycle still re-arms the alarm.
-- **R-11.3** `SharedAlarmSettings` fields: snoozeEnabled, snoozeDurationMinutes, maxSnoozes (nil = unlimited), wakeUpCheckEnabled, wakeUpCheckDelayMinutes, wakeUpCheckResponseTimeoutMinutes, tasks, volume (`AlarmVolumeSettings`, added upstream 2026-05 — drives the challenge volume pin and the AlarmKit sound selection in `AlarmConfigurationBuilder.alarmKitSound(for:)`). Wake-check minutes and volume percent are clamped on every construction/decode path.
-- **R-11.4** Default nap duration (default 35 min, 0 allowed as testing sentinel) and testing-mode flag and Live-Activity toggle are separate persisted settings.
+- R-11.1. Custom settings take priority. A nap uses nap defaults if present. Other alarms that use defaults inherit the global settings.
+- R-11.2. Settings changes apply Rule 1. The store replaces eligible registrations for unpaused, enabled or skipped alarms using those defaults. This includes future alarms during a failed read. A replacement clears stale snooze counts except on naps.
+- R-11.3. Shared settings cover snooze, checks, tasks, volume and ringtones. The volume target ranges from 0 to 100 percent.
+- R-11.4. Nap duration, testing mode and Live Activity preferences persist separately. The default nap lasts 35 minutes.
 
-## 12. Cross-process architecture
+## 12. Shared state
 
-- **R-12.1** All state lives in the app-group `UserDefaults` suite (`group.com.gretzke.openalarm`, `.standard` fallback); one-time migration copies known keys from standard defaults (only where absent in the suite).
-- **R-12.2** Contract: **intents write the truth; the app reloads.** `applyRemoteAlarms` (fired by the `alarmUpdates` stream) reloads alarms + wake-check sessions from persistence, rebuilds phases, sweeps stale per-parent backstop slots whose parent no longer needs protection, reconciles overrides, and processes pending queues.
-- **R-12.3** Pending work queues in shared defaults bridge extension → app: pending-disarm IDs, pending wake-check-confirm-UI IDs, grace-applied IDs, and a per-parent backstop-slot dictionary. In-process `NotificationCenter` posts (`disarmChallengeRequested`, `wakeUpCheckConfirmationRequested`) wake the store when it's alive.
-- **R-12.4** `remoteStates` (AlarmKit `Alarm.State` per ID) is maintained for UI display from the update stream / on foreground.
-- **R-12.5** `AlertReferenceStore` is a per-key cross-process registry, not mutable model state: active AlarmKit IDs always retain their references. On the existing app-side sweep, a non-active decoded reference remains only when its `parentAlarmID` is still a live model alarm and its expected fire date is in `(now − 24h, now]`; future non-active references, expired references, and legacy parentless references are removed. This keeps recent fired registrations resolvable while bounding history; no new cleanup job is introduced.
+- R-12.1. The app and intents use the shared defaults suite `group.com.gretzke.openalarm` with standard defaults as fallback. Migration copies missing keys.
+- R-12.2. Intents save the model. The app reloads alarms and sessions on AlarmKit updates, reconstructs phases, sweeps backstops, reconciles overrides and processes pending requests.
+- R-12.3. Shared keys hold pending disarms, pending confirmations, grace flags and per-parent backstop slots.
+- R-12.4. The app caches remote states for display and routing.
+- R-12.5. Each reference has a separate key. The sweep keeps active IDs, pending disarms and backstops. Other references survive only for an existing parent and a firing within the past 24 hours.
 
 ### Next Alarm widget
 
@@ -158,45 +144,33 @@ For each saved alarm the widget takes the earliest future registration under its
 
 Persistence writes and AlarmKit updates request a refresh. The publisher serializes reads and repeats after a change during a run. It reloads WidgetKit when the rings change and always on scene activation, backgrounding and significant time or time zone changes. Intents flush after scheduling or cancellation. Stop, a snooze at the limit and a failed repeating snooze start the refresh after the regular ring restoration attempt. They request the foreground before waiting for the refresh. A late backup write also requests a refresh after reconciliation. The timeline advances at local midnight and each first ring, with an unavailable entry at the first unrepresented transition or 48 hours, within a 12-entry limit. When the five-minute reload lead time has already passed, the timeline requests a reload at the cutoff. WidgetKit controls actual delivery.
 
-## 13. Cold start & reconciliation
+## 13. Startup and diagnostics
 
-- **R-13.1** On init: migrate store if needed, load settings + alarms + wake-check sessions, rebuild runtime phases, subscribe to `alarmUpdates`, register notification category, disable the Live-Activity toggle if system-level authorization is off.
-- **R-13.2** `handleAppOpened` (foreground): refresh permissions and Live-Activity authorization, reload alarms, refresh remote state, reload sessions, rebuild phases, sweep stale per-parent backstop slots, process pending wake-check confirmations, show due wake-check UI, process pending disarm challenges, sync nap Live Activity. Disarm and wake-check presentations still require a foreground-active scene plus protected data, so unlocks into another app leave pending state untouched until the app is visible.
-- **R-13.3** `rebuildRuntimePhases` reconstructs in-memory phases with this precedence: persisted `.awaitingDisarmChallenge`; persisted `.awaitingWakeCheck` only when a matching session exists (otherwise heal it to `.scheduled`); override bridge runtime states; canonical AlarmKit runtime state (alerting / scheduled / countdown / paused, with `snoozeCount > 0` mapping scheduled → snoozed); then `.idle`. AlarmKit read failure clears all phases except `.awaitingWakeCheck` phases reconstructed from persisted sessions.
-- **R-13.4** Permission gates: creating/updating/enabling requires AlarmKit authorization (request-if-needed); wake-check needs notification permission (R-7.10).
-- **R-13.5** The diagnostics export lists every stored alarm, including hidden rows. It includes the ID, creation time, enabled state, recurrence, repeat days, trigger time and delete-after-use setting. It excludes names, tasks and ringtones.
-- **R-13.6** The log records parent alarm schedules, cancellations and deletions with their reasons and results. Schedule entries include the trigger time. A settings change includes the cancel result on the schedule line. For each alarm, the store logs a settings change when either result differs from the last entry or at least 60 seconds have passed since that entry. This applies to successes and failures. Errors include only the domain and code. Logging leaves the order and outcome of AlarmKit calls unchanged.
-- **R-13.7** The log keeps the last 300 entries. While the app is invisible, each presentation path logs a block once if a disarm or confirmation waits or a check is due and still open. Each path resets its flag when it next passes the visibility check.
+- R-13.1. Startup loads settings, alarms and sessions. It clears an orphaned challenge state if no pending ID resolves to that parent. An existing session then takes precedence over the scheduled state.
+- R-13.2. Opening refreshes permissions and remote state. The store processes pending confirmations and challenges, recovers eligible old checks and syncs the nap activity.
+- R-13.3. Pending or stored challenges take priority over checks, even on a failed read. With a successful read, the store repairs an orphaned check state and inspects bridges or the parent registration. Without a registration the phase is idle.
+- R-13.4. Creating, updating and enabling require AlarmKit authorization. Notification permission controls local check notifications.
+- R-13.5. The diagnostics export includes hidden alarms, IDs, dates, triggers, recurrence and delete-after-use flags. It excludes names, tasks and ringtones.
+- R-13.6. Parent schedules, cancellations and deletions log reasons and results. A settings write includes the cancellation result. Repeated results for the same alarm log at most once per minute. A changed result logs immediately. Errors include domain and code.
+- R-13.7. The log retains 300 entries. Each presentation path logs a visibility block once until it passes the visibility check.
 
-## 14. Persistence & migration compatibility
+## 14. Persistence and upgrades
 
-- **R-14.1** Alarms persist as one JSON blob under `OPENALARM_USER_ALARMS_V1`; all other keys are `_V1`-suffixed singletons.
-- **R-14.2** Decode is fully backward-compatible: flat `hour`/`minute`/`repeatDays`/`fixedTriggerDate` reconstruct trigger/recurrence; flat `alarmType` string + `durationMinutes`/`pausedRemainingSeconds` reconstruct `NapConfig`; legacy `wakeUpCheck*` fields fold into custom settings; legacy `skipNextUntilDate` clears to enabled; every field has a default via `decodeIfPresent`.
-- **R-14.3** Encode writes the same flat schema (forward compatibility with older builds).
+- R-14.1. The alarm array uses `OPENALARM_USER_ALARMS_V1`. The store quarantines corrupt data.
+- R-14.2. Decoding reconstructs triggers, repeat days and nap configuration from flat fields. Legacy wake-check fields feed custom settings. An old skip date without an override restores the enabled state.
+- R-14.3. New alarms default to `changedWhileRunning = false`. Loading a legacy session moves `modifiedDuringSession` to the alarm only when no override exists. This preserves a skip or modified time. A legacy reference without `isSnooze` cannot identify an existing snooze after an upgrade.
 
-## 15. Testing-mode sentinels (all must survive refactor)
+## 15. Testing intervals
 
-- **R-15.1** Nap duration 0 → 5 seconds.
-- **R-15.2** Snooze duration 0 → 5 seconds.
-- **R-15.3** Wake-check delay 0 and response timeout 0 → 5 seconds each.
-- **R-15.4** Try-out alarms fire `after: seconds` (arbitrary short intervals).
+- R-15.1. A zero-minute nap lasts five seconds.
+- R-15.2. A zero-minute snooze lasts five seconds.
+- R-15.3. A zero check delay or response timeout lasts five seconds each.
+- R-15.4. A try-out uses the supplied interval in seconds.
 
----
+## Known limitations
 
-## Known defects & dead paths (status as of 2026-07-09)
-
-- **D-1** — **Fixed (2026-07-09).** Force-unwrap replaced with a `.nextTime`-policy fallback; DST gap/fall-back tests added.
-- **D-2** — **Fixed (2026-07-09).** Corrupt alarm blobs are quarantined under `OPENALARM_USER_ALARMS_CORRUPT_V1`; encode failures no longer delete the previous good data.
-- **D-3** — **Deferred.** Cross-process read-modify-write races on the single alarms blob need a versioning/merge design (per-alarm keys or a write counter); a half-measure risks worse bugs. "Intents write truth, app reloads" mitigates the app→intent direction only.
-- **D-4** — **Fixed (2026-07-09).** Override activate/restore and disarm presentation now route through the machine (`.overrideActivated`, `.overrideRestored(bridgeAlarmIDs:)`, `.disarmRequested`); dead events (`.stopped`, `.snoozed`, `.alarmKitStateChanged`, `.wakeCheckStarted`) deleted. Alerting/snoozed remain reconstruction-only phases (stop/snooze fire via `LiveActivityIntent`s outside the UI flow) — documented in the machine header.
-- **D-5** — **Fixed (2026-07-09).** Machine emits `.persist` effects for post-lifecycle bookkeeping (persist ordered before schedule so re-arm configs see the reset snooze count); `.scheduleAlarmKit` payload slimmed to `alarmID`.
-- **D-6** — **Accepted + documented (2026-07-09).** UUID reuse is deliberate; comment added at the schedule site.
-- **D-7** — **Fixed (2026-07-09).** `SchedulingConstants` centralizes bridge window size, testing sentinel, grace minimum.
-- **D-8** — **Fixed (2026-07-09).** `OpenAlarmSharedDefaults.Key` holds the cross-process keys.
-- **D-9** — **Deferred.** EC-001 fallback recovery notification is a new feature; design open questions remain (delay, copy, opt-out).
-- **D-10** — **Fixed (2026-07-09).** SPM target compiles the real model files; the stub is deleted.
-- **D-11** — **Accepted + documented (2026-07-09).** Setter no-op documented; characterization test pins it.
-- **D-12** — **Fixed (2026-07-09).** Pending wake-check-UI task is cancelled and replaced instead of stacking sleeps.
-- **D-13** — **Fixed (2026-07-09).** `(.completed, .enabled)` transition added; re-enabling a completed kept one-shot schedules again.
-- **D-15** — **Fixed (2026-07-21).** Bridge configurations hard-coded `currentCount: 0` for snooze visibility since the original override system, so a bridge re-alert after the final allowed snooze still offered the button, and SnoozeIntent's limit fallback silently stopped the ring (no pending disarm, alarm consumed). Visibility now uses the parent's count; the fallback queues a disarm.
-- **D-14** — **Deferred.** Override activation and force-reschedule persist bridge IDs, then await each bridge schedule. `reconcileOverrides` likewise clears an override and then awaits canonical re-registration. A disable or delete that lands during either in-flight write can cancel every relevant ID, then lose to the landing bridge or canonical registration. Fixing this needs a bridge/canonical write-generation guard analogous to wake-check backup reconciliation.
+- Item 4. A grace-period write that finishes after confirmation can leave an extra backup or replace a weekly alarm.
+- Item 6. A failed volume change can leave the alarm unregistered until another successful change.
+- Item 13. If the backup disappears while the device is off, opening after the deadline can leave a repeating alarm without a registration.
+- D-3. Concurrent writes to the shared alarm array can overwrite one another.
+- D-9. There is no fallback recovery notification.
