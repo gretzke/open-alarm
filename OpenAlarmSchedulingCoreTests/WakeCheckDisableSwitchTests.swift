@@ -87,7 +87,7 @@ final class WakeCheckDisableSwitchTests: WakeCheckFinishTestCase {
             manager.failRead = true
             store = launchStore()
             manager.failRead = false
-            XCTAssertEqual(store.runtimePhases[alarm.id], .awaitingWakeCheck)
+            XCTAssertEqual(store.runtimePhases[alarm.id], .awaitingDisarmChallenge(alarmKitID: alarm.id))
         }
 
         let phase = store.runtimePhases[alarm.id]

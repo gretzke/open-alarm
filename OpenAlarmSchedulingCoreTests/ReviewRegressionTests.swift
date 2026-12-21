@@ -276,3 +276,31 @@ extension ReviewRegressionTests {
         }
     }
 }
+
+extension ReviewRegressionTests {
+    func testPendingChallengeSurvivesFailedReadAfterChecksDisabled() async throws {
+        let o = try await prepare(.kept)
+        try await startCheck(o.store, o.id)
+        try await changeSettings(o, .disable)
+        try ringAndStop(o.id)
+        await o.store.handleAppOpened()
+        XCTAssertEqual(o.store.disarmPresentation?.id, o.id)
+        manager.failRead = true
+        await o.store.handleAppOpened()
+        XCTAssertEqual(o.store.runtimePhases[o.id], .awaitingDisarmChallenge(alarmKitID: o.id))
+        await o.store.completeDisarmChallenge(for: o.id)
+        assertOutcome(.off, o.store, o.id)
+    }
+}
+
+extension ReviewRegressionTests {
+    func testDuplicateChallengeCompletionDoesNotRestartCheck() async throws {
+        let o = try await prepare(.repeating)
+        try await startCheck(o.store, o.id)
+        let session = try XCTUnwrap(o.store.wakeCheckSessions[o.id])
+        let calls = manager.calls
+        await o.store.completeDisarmChallenge(for: o.id)
+        XCTAssertEqual(o.store.wakeCheckSessions[o.id], session)
+        XCTAssertEqual(manager.calls, calls)
+    }
+}

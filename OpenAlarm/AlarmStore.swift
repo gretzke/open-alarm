@@ -1257,6 +1257,8 @@ final class AlarmStore: ObservableObject {
     }
 
     func completeDisarmChallenge(for alarmID: UUID) async {
+        // A second completion must not consume the backup of a check already started.
+        guard runtimePhases[alarmID] != .awaitingWakeCheck else { return }
         let completedAlarmKitID: UUID
         if case .awaitingDisarmChallenge(let activeAlarmKitID) = runtimePhases[alarmID] {
             completedAlarmKitID = activeAlarmKitID
@@ -1300,11 +1302,7 @@ final class AlarmStore: ObservableObject {
 
         let phase = runtimePhases[alarmID]
 
-        // Post-lifecycle bookkeeping (snooze reset, lifecycleState, disable) is
-        // persisted by the state machine's `.persist` effect.
-
-        // Handle wake-check (previously in StopIntent) — trust the state machine
-        if phase == .awaitingWakeCheck {
+        if settings.wakeUpCheckEnabled && phase == .awaitingWakeCheck {
             await startWakeCheckSession(
                 for: alarmID,
                 alarm: alarm,
@@ -1888,10 +1886,6 @@ final class AlarmStore: ObservableObject {
         return nil
     }
 
-    private func pendingDisarmAlarmKitID(for alarm: AlarmDefinition, pendingIDs: Set<UUID>) -> UUID {
-        pendingIDs.first { resolveParentAlarm(for: $0)?.alarm.id == alarm.id } ?? alarm.id
-    }
-
     // MARK: - State Machine
 
     /// Routes a state-changing event through AlarmStateMachine and executes
@@ -1947,17 +1941,9 @@ final class AlarmStore: ObservableObject {
     }
 
     func rebuildRuntimePhases() {
-        let runtimeAlarms: [ScheduledAlarm]
-        do {
-            runtimeAlarms = try alarmManager.alarms
-        } catch {
-            runtimePhases = [:]
-            for alarm in alarms where wakeCheckSessions[alarm.id] != nil {
-                runtimePhases[alarm.id] = .awaitingWakeCheck
-            }
-            return
-        }
-        let runtimeByID = Dictionary(uniqueKeysWithValues: runtimeAlarms.map { ($0.id, $0) })
+        let runtimeAlarms = try? alarmManager.alarms
+        let runtimeByID = Dictionary(uniqueKeysWithValues: (runtimeAlarms ?? []).map { ($0.id, $0) })
+        if runtimeAlarms == nil { runtimePhases = [:] }
         let pendingDisarmIDs = persistence.loadPendingDisarmAlarmIDs()
 
         var healedLifecycleState = false
@@ -1966,14 +1952,14 @@ final class AlarmStore: ObservableObject {
             var alarm = alarms[index]
             // Persisted lifecycle state takes priority for post-alerting phases.
             // AlarmKit may still report .alerting briefly after StopIntent runs.
-            if alarm.lifecycleState == .awaitingDisarmChallenge {
-                runtimePhases[alarm.id] = .awaitingDisarmChallenge(
-                    alarmKitID: pendingDisarmAlarmKitID(for: alarm, pendingIDs: pendingDisarmIDs)
-                )
-            } else if alarm.lifecycleState == .awaitingWakeCheck, wakeCheckSessions[alarm.id] != nil {
+            let pending = pendingDisarmIDs.first { resolveParentAlarm(for: $0)?.alarm.id == alarm.id }
+            if alarm.lifecycleState == .awaitingDisarmChallenge || pending != nil {
+                runtimePhases[alarm.id] = .awaitingDisarmChallenge(alarmKitID: pending ?? alarm.id)
+            } else if wakeCheckSessions[alarm.id] != nil && (runtimeAlarms == nil || alarm.lifecycleState == .awaitingWakeCheck) {
                 runtimePhases[alarm.id] = .awaitingWakeCheck
                 continue alarmLoop
             } else {
+                guard runtimeAlarms != nil else { continue }
                 if alarm.lifecycleState == .awaitingWakeCheck {
                     alarm.lifecycleState = .scheduled
                     alarms[index] = alarm
