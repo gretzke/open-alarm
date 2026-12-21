@@ -80,6 +80,14 @@ struct SnoozeIntent: LiveActivityIntent {
 
         alarms[index] = alarm
         persistence.saveUserAlarms(alarms)
+        AlertReferenceStore().record(
+            AlertReference(
+                expectedFireDate: snoozeDate,
+                ringtoneID: ringtoneID,
+                parentAlarmID: alarm.id
+            ),
+            alarmKitID: id
+        )
 
         let isBridgeAlarm = alarm.activeOverride?.bridgeAlarmIDs.contains(id) == true
         let config: AlarmManager.AlarmConfiguration<OpenAlarmMetadata>
@@ -108,18 +116,11 @@ struct SnoozeIntent: LiveActivityIntent {
         } catch {
             if id == alarm.id { IntentDiagnostics.alarm(.cancel, id: id, reason: "snooze", error: error) }
         }
-        AlertReferenceStore().record(
-            AlertReference(
-                expectedFireDate: snoozeDate,
-                ringtoneID: ringtoneID,
-                parentAlarmID: alarm.id
-            ),
-            alarmKitID: id
-        )
         do {
             _ = try await AlarmManager.shared.schedule(id: id, configuration: config)
             if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format()) }
         } catch {
+            AlertReferenceStore().clear(alarmKitID: id)
             if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format(), error: error) }
         }
 

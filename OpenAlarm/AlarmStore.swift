@@ -1887,11 +1887,16 @@ final class AlarmStore: ObservableObject {
         return nil
     }
 
-    private func isRegistrationInFlight(_ alarmKitID: UUID, snoozeInFlight: Bool, now: Date) -> Bool {
+    private func isRegistrationInFlight(
+        _ alarmKitID: UUID, snoozeInFlight: Bool, now: Date, verifyDueRegistration: Bool = false
+    ) -> Bool {
         guard let reference = alertReferenceStore.reference(alarmKitID: alarmKitID) else { return false }
         let sinceFire = now.timeIntervalSince(reference.expectedFireDate)
         if sinceFire >= 0 {
-            return sinceFire < SchedulingConstants.dueBridgeGraceSeconds
+            guard sinceFire < SchedulingConstants.dueBridgeGraceSeconds else { return false }
+            // A failed schedule leaves a reference. Keep a possible ring if the read fails.
+            guard verifyDueRegistration, let registrations = try? alarmManager.alarms else { return true }
+            return registrations.contains { $0.id == alarmKitID }
         }
         return snoozeInFlight && sinceFire > -SchedulingConstants.snoozedBridgeHorizonSeconds
     }
@@ -1906,7 +1911,9 @@ final class AlarmStore: ObservableObject {
         let snoozeInFlight = alarm.snoozeCount > 0 && !alarm.isNap
         let now = Date.now
         let ids = alarm.activeOverride?.bridgeAlarmIDs ?? [alarm.id]
-        return ids.contains { isRegistrationInFlight($0, snoozeInFlight: snoozeInFlight, now: now) }
+        return ids.contains {
+            isRegistrationInFlight($0, snoozeInFlight: snoozeInFlight, now: now, verifyDueRegistration: true)
+        }
     }
 
     private func hasDisarmInProgress(for alarm: AlarmDefinition) -> Bool {

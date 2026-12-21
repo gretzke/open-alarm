@@ -13,6 +13,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var alerting = Set<UUID>()
     var failCancelIDs = Set<UUID>()
     var failScheduleID: UUID?
+    var failAllSchedules = false
     var failRead = false
     var holdID: UUID?
     var onHold: (() -> Void)?
@@ -38,7 +39,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     func schedule(id: UUID, configuration: AlarmSchedulingRequest) async throws {
         calls.append(.schedule(id))
-        if id == failScheduleID { throw NSError(domain: "FinishTests", code: 43) }
+        if failAllSchedules || id == failScheduleID { throw NSError(domain: "FinishTests", code: 43) }
         if id == holdID {
             holdID = nil
             await withCheckedContinuation { continuation in
@@ -278,10 +279,26 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         references.record(
             AlertReference(expectedFireDate: date, ringtoneID: tone, parentAlarmID: alarm.id), alarmKitID: id
         )
+        try await scheduleRegistration(alarm, id: id, schedule: schedule, settings: settings, tone: tone)
+    }
+
+    private func scheduleRegistration(
+        _ alarm: UserAlarm, id: UUID, schedule: AlarmSchedule, settings: SharedAlarmSettings, tone: String
+    ) async throws {
         let request: AlarmSchedulingRequest = id == alarm.id
             ? .primary(alarm, schedule, settings, forceDisableSnooze: false, ringtoneID: tone)
             : .bridge(alarm, bridgeID: id, schedule, settings, ringtoneID: tone)
         try await manager.schedule(id: id, configuration: request)
+    }
+
+    // Advance the recorded fire time into the grace window without waiting on the wall clock.
+    func makeDue(_ id: UUID) throws {
+        let reference = try XCTUnwrap(references.reference(alarmKitID: id))
+        XCTAssertGreaterThan(reference.expectedFireDate, .now)
+        references.record(AlertReference(
+            expectedFireDate: .now.addingTimeInterval(-60), ringtoneID: reference.ringtoneID,
+            parentAlarmID: reference.parentAlarmID
+        ), alarmKitID: id)
     }
 
     func waitForUpdate(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
@@ -318,10 +335,19 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             alarm.pausedRemainingSeconds = nil
         }
         persistence.saveUserAlarms([alarm])
+        let tone = references.reference(alarmKitID: id)?.ringtoneID ?? settings.ringtoneID
+        references.record(
+            AlertReference(expectedFireDate: date, ringtoneID: tone, parentAlarmID: alarm.id), alarmKitID: id
+        )
         try manager.stop(id: id)
         try? manager.cancel(id: id)
         try await duringGap?()
-        try await register(alarm, id: id, date: date, schedule: .fixed(date), settings: settings)
+        do {
+            try await scheduleRegistration(alarm, id: id, schedule: .fixed(date), settings: settings, tone: tone)
+        } catch {
+            references.clear(alarmKitID: id)
+            throw error
+        }
         if observed {
             await occurrence.store.handleAppOpened()
             XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, alarm.snoozeCount)

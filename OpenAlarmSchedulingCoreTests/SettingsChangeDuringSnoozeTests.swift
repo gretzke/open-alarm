@@ -55,6 +55,14 @@ final class SettingsChangeDuringSnoozeTests: ActiveOccurrenceTestCase {
     }
 
     func testUpdateBetweenCancelAndSchedule() async throws {
+        try await checkUpdateDuringSnooze(count: 1)
+    }
+
+    func testUpdateDuringSecondSnooze() async throws {
+        try await checkUpdateDuringSnooze(count: 2)
+    }
+
+    private func checkUpdateDuringSnooze(count: Int) async throws {
         let (stream, continuation) = AsyncStream.makeStream(of: [ScheduledAlarm].self)
         manager.updates = stream
         defer { continuation.finish() }
@@ -62,10 +70,17 @@ final class SettingsChangeDuringSnoozeTests: ActiveOccurrenceTestCase {
         let store = occurrence.store
         let id = occurrence.id
         try await ring(occurrence)
+        if count == 2 {
+            try await snooze(occurrence)
+            try makeDue(id)
+            try await ring(occurrence)
+        }
         let date = try await snooze(occurrence) {
+            let current = try XCTUnwrap(self.references.reference(alarmKitID: id))
+            XCTAssertGreaterThan(current.expectedFireDate, .now)
             XCTAssertNil(self.manager.requests[id])
             continuation.yield(try self.manager.alarms)
-            await self.waitForUpdate { store.runtimePhases[id] == .idle && store.alarms.first?.snoozeCount == 1 }
+            await self.waitForUpdate { store.runtimePhases[id] == .idle && store.alarms.first?.snoozeCount == count }
             let start = self.manager.calls.count
             try await self.changeSettings(occurrence)
             XCTAssertEqual(self.manager.calls.count, start)
