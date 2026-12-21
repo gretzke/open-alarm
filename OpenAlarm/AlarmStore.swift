@@ -461,7 +461,7 @@ final class AlarmStore: ObservableObject {
     private func isRunning(
         _ alarm: UserAlarm, ignoringSession: Bool = false, keepBridge: (UUID) -> Void = { _ in }
     ) -> Bool {
-        let snapshot = try? alarmManager.alarms
+        let snapshot = (try? alarmManager.alarms) ?? (try? alarmManager.alarms)
         restoreLegacySnoozeMarks(snapshot)
         // Recover a finished check only after a successful read.
         if ignoringSession && snapshot == nil { return true }
@@ -470,8 +470,7 @@ final class AlarmStore: ObservableObject {
         for id in [alarm.id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []) {
             let reference = alertReferenceStore.reference(alarmKitID: id)
             let due = snapshot == nil && reference?.isRecentlyDue(at: now) == true
-            let alerting = snapshot?.contains { $0.id == id && $0.state == .alerting }
-                ?? (runtimePhases[alarm.id] == .alerting(alarmKitID: id))
+            let alerting = snapshot?.contains { $0.id == id && $0.state == .alerting } == true
             let legacy = needsSnoozeMigration && !alarm.isNap && alarm.snoozeCount > 0
                 && reference.map { $0.expectedFireDate > now && $0.expectedFireDate.timeIntervalSince(now) <= 3600 } == true
             if reference?.isPendingSnooze(at: now) == true || alerting || due || legacy {
@@ -2051,9 +2050,7 @@ final class AlarmStore: ObservableObject {
         let runtimeAlarms = try? alarmManager.alarms
         restoreLegacySnoozeMarks(runtimeAlarms)
         let runtimeByID = Dictionary(uniqueKeysWithValues: (runtimeAlarms ?? []).map { ($0.id, $0) })
-        if runtimeAlarms == nil {
-            runtimePhases = runtimePhases.filter { if case .alerting = $0.value { true } else { false } }
-        }
+        if runtimeAlarms == nil { runtimePhases = [:] }
         let pendingDisarmIDs = persistence.loadPendingDisarmAlarmIDs()
 
         var needsSave = false

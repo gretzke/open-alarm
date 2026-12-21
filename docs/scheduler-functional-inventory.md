@@ -21,7 +21,7 @@ Changes save immediately. They leave the current ring, snooze, tasks and check i
 
 Pending tasks can still trigger the backstop. Changes made after Stop can leave the old weekly registration in place until another Stop or completion. A live snooze or check backup keeps its slot.
 
-`AlarmStore.isRunning` checks the parent ID and its bridges. A future reference marked as a snooze or an alerting registration counts. If the read fails, the last observed alerting phase or an uncleared reference due less than 15 minutes ago also counts. Until the first successful read, a non-nap alarm with a positive snooze count and a reference up to one hour ahead retains its registration. A stored, pending or visible challenge or an open check counts independently. Only the matching bridge stays when an edit replaces the others. Recovery of an old check requires a successful read and ignores the session it evaluates.
+`AlarmStore.isRunning` checks the parent ID and its bridges. A future reference marked as a snooze or an alerting registration counts. The store retries a failed read once. If both reads fail, an uncleared reference due less than 15 minutes ago also counts. A failed phase rebuild clears the old alerting phase. Until the first successful read, a non-nap alarm with a positive snooze count and a reference up to one hour ahead retains its registration. A stored, pending or visible challenge or an open check counts independently. Only the matching bridge stays when an edit replaces the others. Recovery of an old check requires a successful read and ignores the session it evaluates.
 
 ## 1. Alarm model
 

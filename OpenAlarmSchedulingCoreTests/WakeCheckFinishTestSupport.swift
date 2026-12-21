@@ -28,6 +28,8 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var retainStoppedID: UUID?
     var beforeWrite: (@MainActor (UUID) async throws -> Void)?
     var failRead = false
+    var failNextRead = false
+    private(set) var readCount = 0
     var failNextSchedule = false
     var holdNextSchedule = false
     var holdID: UUID?
@@ -37,7 +39,11 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     var alarms: [ScheduledAlarm] {
         get throws {
-            if failRead { throw CocoaError(.fileReadUnknown) }
+            readCount += 1
+            if failRead || failNextRead {
+                failNextRead = false
+                throw CocoaError(.fileReadUnknown)
+            }
             return requests.map { id, request in
                 let schedule: AlarmSchedule
                 switch request {

@@ -8,14 +8,10 @@ extension StopWithoutAppTests {
         try await ring(o)
         XCTAssertEqual(o.store.runtimePhases[o.id], .alerting(alarmKitID: o.id))
         let start = manager.calls.count
-        manager.failRead = true
-        manager.beforeWrite = { [unowned self] _ in
-            manager.failRead = false
-            manager.beforeWrite = nil
-        }
+        let reads = manager.readCount
+        manager.failNextRead = true
         try await changeSettings(o)
-        manager.failRead = false
-        manager.beforeWrite = nil
+        XCTAssertEqual(manager.readCount - reads, 2)
         XCTAssertTrue(manager.alerting.contains(o.id), "Alarm silenced by defaults: \(manager.calls.dropFirst(start))")
     }
 
@@ -182,5 +178,47 @@ extension StopWithoutAppTests {
         try await performStopIntent(o.id)
         let regs = try manager.alarms
         XCTAssertEqual(regs.filter { $0.schedule == .fixed(next) }.count, 1)
+    }
+}
+
+extension StopWithoutAppTests {
+    func testRound5EditAfterUnansweredBeforeUpdate() async throws {
+        let o = try await prepare(.kept, age: 1200)
+        try await ring(o)
+        var draft = AlarmDraft(alarm: o.alarm)
+        draft.time = .now.addingTimeInterval(3600)
+        // The system stops reporting this alarm before the store receives that update.
+        manager.expireUnansweredOneShot(o.id)
+        XCTAssertEqual(o.store.runtimePhases[o.id], .alerting(alarmKitID: o.id))
+        manager.failNextRead = true
+        try await o.store.updateAlarm(o.alarm, with: draft)
+        XCTAssertFalse(manager.failNextRead)
+        await o.store.handleAppOpened()
+        let store = launchStore()
+        await store.handleAppOpened()
+        let saved = try XCTUnwrap(store.alarms.first)
+        XCTAssertTrue(saved.isEnabled)
+        XCTAssertNotEqual(o.alarm.trigger, saved.trigger)
+        XCTAssertEqual(try manager.alarms.first { $0.id == o.id }?.schedule, .runtimeSchedule(for: saved))
+    }
+
+    func testStaleRingEndedOutsideIntents() async throws {
+        for kind in [AlarmKind.repeating, .kept] {
+            let o = try await prepare(kind, age: 24 * 3600 + 60)
+            try await ring(o)
+            manager.alerting.remove(o.id)
+            manager.failRead = true
+            o.store.rebuildRuntimePhases()
+            XCTAssertNil(o.store.runtimePhases[o.id])
+            var draft = AlarmDraft(alarm: o.alarm)
+            draft.time = .now.addingTimeInterval(7200)
+            try await o.store.updateAlarm(o.alarm, with: draft)
+            manager.failRead = false
+            await o.store.handleAppOpened()
+            let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+            XCTAssertFalse(saved.changedWhileRunning)
+            XCTAssertNotEqual(o.alarm.trigger, saved.trigger)
+            assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: initialSettings)
+        }
     }
 }
