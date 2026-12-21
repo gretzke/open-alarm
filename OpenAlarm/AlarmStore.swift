@@ -91,10 +91,17 @@ final class AlarmStore: ObservableObject {
 
     func isWakeFlowActive(now: Date) -> Bool {
         if disarmPresentation != nil || wakeUpCheckConfirmationPresentation != nil { return true }
+        guard let registrations = try? alarmManager.alarms else { return true }
         // A wake check can mask a ringing backup or bridge in the rebuilt phases.
-        if remoteStates.values.contains(.alerting) { return true }
-        for phase in runtimePhases.values {
-            switch phase {
+        func belongsToAlarm(_ id: UUID) -> Bool {
+            if resolveParentAlarm(for: id) != nil { return true }
+            guard let parent = BackstopSlotStore.parentID(forBackstop: id, defaults: defaults) else { return false }
+            return alarms.contains { $0.id == parent }
+        }
+        if registrations.contains(where: { $0.state == .alerting && belongsToAlarm($0.id) })
+            || remoteStates.contains(where: { $0.value == .alerting && belongsToAlarm($0.key) }) { return true }
+        for alarm in alarms {
+            switch runtimePhases[alarm.id] {
             case .alerting, .awaitingDisarmChallenge: return true
             default: continue
             }

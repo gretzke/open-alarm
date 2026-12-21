@@ -34,26 +34,3 @@ final class AppRouteInbox: ObservableObject {
         submittedAt == submission && now.timeIntervalSince(submission) <= 60
     }
 }
-
-enum AppRoutePolicy {
-    enum Destination {
-        case alarmEditor, napEditor, alarmTab
-    }
-
-    struct Context {
-        var onboardingActive: Bool
-        var wakeFlowActive: Bool
-        var permissionPromptActive: Bool
-        var alreadyPresented: Bool
-        var napInUse: Bool
-    }
-
-    static func destination(for route: AppRoute, context: Context) -> Destination? {
-        guard !context.onboardingActive, !context.wakeFlowActive,
-              !context.permissionPromptActive, !context.alreadyPresented else { return nil }
-        switch route {
-        case .newAlarm: return .alarmEditor
-        case .newNap: return context.napInUse ? .alarmTab : .napEditor
-        }
-    }
-}

@@ -20,6 +20,7 @@ let package = Package(
             path: "OpenAlarm",
             sources: [
                 "AlarmStore.swift",
+                "App/AppRoutePolicy.swift",
                 "Scheduling/AlarmScheduling.swift",
                 "Scheduling/AlarmIntentLifecycle.swift",
                 "Scheduling/AlarmStateMachine.swift",

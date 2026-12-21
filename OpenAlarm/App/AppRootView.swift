@@ -62,6 +62,7 @@ struct AppRootView: View {
             completeRestoredSettingsOnboardingIfNeeded()
             onboardingEngine.handleAppOpened()
             refreshOnOpen()
+            Task { await evaluateWakeCheckPermissionGuard() }
             takeRouteIfActive()
         }
         .onChange(of: alarmStore.restoredAlarmSettingsFromICloud) { _, restored in
@@ -84,6 +85,7 @@ struct AppRootView: View {
             }
             onboardingEngine.handleAppOpened()
             refreshOnOpen()
+            Task { await evaluateWakeCheckPermissionGuard() }
             takeRouteIfActive()
         }
         .onOpenURL { url in
@@ -185,7 +187,6 @@ struct AppRootView: View {
         let id = UUID()
         let refresh = Task {
             await alarmStore.handleAppOpened()
-            await evaluateWakeCheckPermissionGuard()
             if appOpenTask?.id == id { appOpenTask = nil }
         }
         if share { appOpenTask = (id, refresh) }
@@ -193,9 +194,9 @@ struct AppRootView: View {
     }
 
     private func evaluateWakeCheckPermissionGuard() async {
-        guard !presentingWakeFlow else { return }
+        guard alarmStore.disarmPresentation == nil else { return }
         let shouldPresent = await alarmStore.shouldPresentWakeCheckPermissionDeniedPromptOnLaunch()
-        guard !presentingWakeFlow else { return }
+        guard alarmStore.disarmPresentation == nil else { return }
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("uitestPresentPermissionPrompt") {
             showWakeCheckPermissionDeniedPrompt = true
@@ -211,18 +212,16 @@ struct AppRootView: View {
         let refresh = refreshOnOpen()
         Task {
             await refresh.value
+            await evaluateWakeCheckPermissionGuard()
             guard let window = UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene })
                 .first(where: { $0.activationState == .foregroundActive })?.keyWindow,
                   let root = window.rootViewController,
                   inbox.isCurrent(submittedAt) else { return }
-            let now = Date.now
-            let context = AppRoutePolicy.Context(
-                onboardingActive: onboardingEngine.isPresentingOnboarding,
-                wakeFlowActive: presentingWakeFlow || alarmStore.isWakeFlowActive(now: now),
+            let context = AppRoutePolicy.currentContext(
+                store: alarmStore, onboarding: onboardingEngine,
                 permissionPromptActive: showWakeCheckPermissionDeniedPrompt,
-                alreadyPresented: root.presentedViewController != nil || destination != nil,
-                napInUse: alarmStore.isNapInUse(now: now)
+                alreadyPresented: root.presentedViewController != nil || destination != nil || presentingWakeFlow
             )
             guard let target = AppRoutePolicy.destination(for: route, context: context) else { return }
             if target != .alarmTab { bedsideNapID = nil }
@@ -244,6 +243,8 @@ struct AppRootView: View {
 /// `memory:<difficulty>:<rounds>`, `math:<difficulty 1-5>:<count>`,
 /// `shake:<intensity>`, `steps:<count>`, `scan`, `multi`, or `none`.
 /// `uitestPresentWakeCheck` presents the wake-up check confirmation.
+/// `uitestPresentationDelay <seconds>` delays either synthetic wake screen.
+/// `uitestPresentPermissionPrompt` shows the denied notification prompt.
 enum DebugLaunchPresentation {
     static let challengeArgument = "uitestPresentChallenge"
     static let wakeCheckArgument = "uitestPresentWakeCheck"

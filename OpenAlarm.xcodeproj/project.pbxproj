@@ -64,6 +64,7 @@
 		4973B8E78F522DD6341790A7 /* ringtone_nature_morningbirds_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 8EBA82957F11C4956D275DB7 /* ringtone_nature_morningbirds_full.m4a */; };
 		499BB43B7A5BBEEC1483EA86 /* ringtone_dawn_lightthought.caf in Resources */ = {isa = PBXBuildFile; fileRef = 04CDD1DFD04ACB7DF2F22EDD /* ringtone_dawn_lightthought.caf */; };
 		49D36A74399751EC923AD2B3 /* ringtone_dawn_lightthought.caf in Resources */ = {isa = PBXBuildFile; fileRef = 04CDD1DFD04ACB7DF2F22EDD /* ringtone_dawn_lightthought.caf */; };
+		49E71A25F6FB25FEFD96B826 /* AppRoutePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB8E36AF350C3651C9B6A7BF /* AppRoutePolicy.swift */; };
 		4DFD36D70E988606CCF620A9 /* ringtone_nature_oceanwaves.caf in Resources */ = {isa = PBXBuildFile; fileRef = EE2C8CF871CAFC34471270A1 /* ringtone_nature_oceanwaves.caf */; };
 		4F55392D51EE38AC4F159AB9 /* ringtone_energetic_clouddancer.caf in Resources */ = {isa = PBXBuildFile; fileRef = 80BB4F971C6190B9BF30EF02 /* ringtone_energetic_clouddancer.caf */; };
 		4FFD6F992FDAA81B114DB38A /* ScanTaskDescriptor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5A2891C11E40725EB86AA0 /* ScanTaskDescriptor.swift */; };
@@ -375,6 +376,7 @@
 		A33ABC03E5073EF42843F709 /* TaskSoundManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskSoundManager.swift; sourceTree = "<group>"; };
 		A68254B37ED88B2B332295B2 /* AlertReferenceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertReferenceStore.swift; sourceTree = "<group>"; };
 		AAC4F90011CEA2952C0DEC7A /* StopIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StopIntent.swift; sourceTree = "<group>"; };
+		AB8E36AF350C3651C9B6A7BF /* AppRoutePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRoutePolicy.swift; sourceTree = "<group>"; };
 		AD764FDE354C6942E01916C4 /* ringtone_dawn_motions.caf */ = {isa = PBXFileReference; path = ringtone_dawn_motions.caf; sourceTree = "<group>"; };
 		ADD3CAAA5BEC0C213FA2110A /* TaskDescriptor+Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TaskDescriptor+Views.swift"; sourceTree = "<group>"; };
 		AE222D66729DAB174BBE549D /* AlarmPermissionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlarmPermissionService.swift; sourceTree = "<group>"; };
@@ -611,6 +613,7 @@
 			isa = PBXGroup;
 			children = (
 				033BCA435537486554426903 /* AppRootView.swift */,
+				AB8E36AF350C3651C9B6A7BF /* AppRoutePolicy.swift */,
 				B69D30D8FB6982C26A6AE32D /* MainTabView.swift */,
 				DA110F30C0C8E9D50303CDA8 /* OpenAlarmApp.swift */,
 			);
@@ -1103,6 +1106,7 @@
 				0CC35926881B075580A7F6C3 /* AlertReferenceStore.swift in Sources */,
 				CEEB02817569AB0C4EDD35C2 /* AppRootView.swift in Sources */,
 				691B02805D6E11DCCFE2BFA9 /* AppRoute.swift in Sources */,
+				49E71A25F6FB25FEFD96B826 /* AppRoutePolicy.swift in Sources */,
 				C327B3F413FE4A38DAF74852 /* BackstopSlotStore.swift in Sources */,
 				E42E4BAF0162FC5EBBEC789E /* BedsideDisplaySession+UIKit.swift in Sources */,
 				0EE5D821E3F3493E0A32C5A4 /* BedsideDisplaySession.swift in Sources */,
