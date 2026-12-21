@@ -265,7 +265,7 @@ final class AlarmStore: ObservableObject {
             repaired = true
         }
         if repaired { saveAlarms() }
-        rebuildRuntimePhases()
+        rebuildRuntimePhases(repairBridges: true)
         observeAlarmUpdates()
 
         AlarmIntentLifecycle.repairAfterStop = { [weak self] id, defaults in
@@ -371,7 +371,7 @@ final class AlarmStore: ObservableObject {
             )
             load()
         }
-        rebuildRuntimePhases()
+        rebuildRuntimePhases(repairBridges: true)
         sweepStaleBackstops()
         processPendingWakeCheckConfirmations()
         showWakeCheckConfirmationIfNeeded()
@@ -1622,7 +1622,10 @@ final class AlarmStore: ObservableObject {
             var slots = dates.map { date in
                 previous.first { alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate == date }
             }
-            cancelReplacedBridges(bridges.subtracting(retained + slots.compactMap { $0 }))
+            let obsolete = bridges.subtracting(retained + slots.compactMap { $0 })
+            for id in obsolete.subtracting(persistence.loadPendingDisarmAlarmIDs()) {
+                if !cancelAuxiliaryRegistration(id: id, replacingBridge: true) { retained.append(id) }
+            }
             alarms[index] = current
             var owner = index
             for (position, date) in dates.enumerated() {
@@ -1642,8 +1645,8 @@ final class AlarmStore: ObservableObject {
                     || alertReferenceStore.reference(alarmKitID: $0)?.isSnooze == true } ?? false
                 if written, !claimed, old.map({ cancelAuxiliaryRegistration(id: $0, replacingBridge: true) }) ?? true {
                     slots[position] = id
-                } else {
-                    _ = cancelAuxiliaryRegistration(id: id)
+                } else if !cancelAuxiliaryRegistration(id: id, replacingBridge: true) {
+                    retained.append(id)
                 }
                 alarms[owner].activeOverride?.bridgeAlarmIDs = retained + slots.compactMap { $0 }
                 saveAlarms()
@@ -2042,7 +2045,9 @@ final class AlarmStore: ObservableObject {
         }
     }
 
-    func rebuildRuntimePhases() {
+    func rebuildRuntimePhases() { rebuildRuntimePhases(repairBridges: false) }
+
+    private func rebuildRuntimePhases(repairBridges: Bool) {
         let runtimeAlarms = try? alarmManager.alarms
         restoreLegacySnoozeMarks(runtimeAlarms)
         let runtimeByID = Dictionary(uniqueKeysWithValues: (runtimeAlarms ?? []).map { ($0.id, $0) })
@@ -2051,10 +2056,23 @@ final class AlarmStore: ObservableObject {
         }
         let pendingDisarmIDs = persistence.loadPendingDisarmAlarmIDs()
 
-        var healedLifecycleState = false
+        var needsSave = false
 
         alarmLoop: for index in alarms.indices {
             var alarm = alarms[index]
+            // A settings write can leave both IDs registered if the app exits before cancellation.
+            if repairBridges, let ids = alarm.activeOverride?.bridgeAlarmIDs {
+                var seen = Set<Date>()
+                for id in ids.reversed() {
+                    guard let entry = runtimeByID[id], entry.state == .scheduled,
+                          case .fixed(let date) = entry.schedule, !pendingDisarmIDs.contains(id),
+                          alertReferenceStore.reference(alarmKitID: id)?.isSnooze != true,
+                          !seen.insert(date).inserted, cancelAuxiliaryRegistration(id: id) else { continue }
+                    alarm.activeOverride?.bridgeAlarmIDs.removeAll { $0 == id }
+                    alarms[index] = alarm
+                    needsSave = true
+                }
+            }
             // Persisted lifecycle state takes priority for post-alerting phases.
             // AlarmKit may still report .alerting briefly after StopIntent runs.
             let pending = pendingDisarmIDs.first { resolveParentAlarm(for: $0)?.alarm.id == alarm.id }
@@ -2068,7 +2086,7 @@ final class AlarmStore: ObservableObject {
                 if alarm.lifecycleState == .awaitingWakeCheck {
                     alarm.lifecycleState = .scheduled
                     alarms[index] = alarm
-                    healedLifecycleState = true
+                    needsSave = true
                 }
 
                 if let override = alarm.activeOverride {
@@ -2119,7 +2137,7 @@ final class AlarmStore: ObservableObject {
             }
         }
 
-        if healedLifecycleState {
+        if needsSave {
             saveAlarms()
         }
     }

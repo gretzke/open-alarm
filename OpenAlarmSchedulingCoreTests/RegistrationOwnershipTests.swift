@@ -77,3 +77,110 @@ extension StopWithoutAppTests {
         }
     }
 }
+
+extension StopWithoutAppTests {
+    func testRound4BothBridgeCancellationsFail() async throws {
+        enum Action: CaseIterable { case reopen, delete, disable, edit, undo }
+        for action in Action.allCases {
+            let o = try await prepare(.modified, age: 300)
+            try await ring(o, observed: false)
+            try await snooze(o, observed: false)
+            let nextID = try XCTUnwrap(o.alarm.activeOverride?.bridgeAlarmIDs[1])
+            let next = try XCTUnwrap(references.reference(alarmKitID: nextID)).expectedFireDate
+            manager.beforeWrite = { [unowned self] id in
+                manager.beforeWrite = nil
+                manager.failCancelIDs = [nextID, id]
+            }
+            try await changeSettings(o)
+            let rejected = manager.failCancelIDs
+            XCTAssertEqual(rejected.count, 2)
+            let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+            XCTAssertTrue(rejected.isSubset(of: try XCTUnwrap(saved.activeOverride).bridgeAlarmIDs))
+            XCTAssertEqual(try manager.alarms.filter { $0.schedule == .fixed(next) }.count, 2)
+            if action == .reopen {
+                try await changeSettings(o)
+                let stored = try XCTUnwrap(persistence.loadUserAlarms().first?.activeOverride)
+                XCTAssertTrue(rejected.isSubset(of: stored.bridgeAlarmIDs))
+            }
+            manager.failCancelIDs = []
+            switch action {
+            case .reopen:
+                await o.store.handleAppOpened()
+                let ids = try XCTUnwrap(persistence.loadUserAlarms().first?.activeOverride).bridgeAlarmIDs
+                XCTAssertEqual(Set(manager.requests.keys), Set(ids))
+                XCTAssertEqual(try manager.alarms.filter { $0.schedule == .fixed(next) }.count, 1)
+                o.store.deleteAlarm(saved)
+            case .delete: o.store.deleteAlarm(saved)
+            case .disable: try await o.store.setAlarmEnabled(saved, enabled: false)
+            case .edit: try await o.store.updateAlarm(saved, with: AlarmDraft(alarm: saved))
+            case .undo: try await o.store.removeNextOccurrenceOverride(saved)
+            }
+            XCTAssertEqual(Set(manager.requests.keys), action == .edit || action == .undo ? [o.id] : [], "\(action)")
+        }
+    }
+
+    func testDuplicateCleanupProtectsActiveBridges() async throws {
+        enum State: CaseIterable { case ringing, snooze, pending, cannotCancel }
+        for state in State.allCases {
+            let o = try await prepare(.modified, age: -3600)
+            var saved = o.alarm
+            let id = o.id, duplicate = UUID()
+            var ref = try XCTUnwrap(references.reference(alarmKitID: id))
+            try await register(saved, id: duplicate, date: ref.expectedFireDate,
+                               schedule: .fixed(ref.expectedFireDate), settings: initialSettings)
+            saved.activeOverride?.bridgeAlarmIDs.append(duplicate)
+            persistence.saveUserAlarms([saved])
+            switch state {
+            case .ringing: manager.alerting.insert(id)
+            case .snooze:
+                ref.isSnooze = true
+                references.record(ref, alarmKitID: id)
+            case .pending: persistence.savePendingDisarmAlarmIDs([id])
+            case .cannotCancel: manager.failCancelIDs = [id, duplicate]
+            }
+            let start = manager.calls.count
+            let store = launchStore()
+            await store.handleAppOpened()
+            if state != .cannotCancel {
+                XCTAssertFalse(manager.calls.dropFirst(start).contains(.cancel(id)))
+                XCTAssertFalse(manager.calls.dropFirst(start).contains(.stop(id)))
+            }
+            let ids = try XCTUnwrap(persistence.loadUserAlarms().first?.activeOverride).bridgeAlarmIDs
+            XCTAssertTrue(ids.contains(id))
+            XCTAssertEqual(Set(manager.requests.keys), Set(ids))
+            manager.failCancelIDs = []
+        }
+    }
+
+    func testRound4TerminationBetweenWriteAndCancel() async throws {
+        let o = try await prepare(.modified, age: 300)
+        try await ring(o, observed: false)
+        try await snooze(o, observed: false)
+        let nextID = try XCTUnwrap(o.alarm.activeOverride?.bridgeAlarmIDs[1])
+        let next = try XCTUnwrap(references.reference(alarmKitID: nextID)).expectedFireDate
+        var liveAtExit: FinishAlarmManager?
+        var savedAtExit: [String: Any]?
+        // The schedule has returned. Stop on a nonalerting old bridge leaves it registered.
+        manager.onCancel = { [unowned self] id in
+            guard id == nextID else { return }
+            liveAtExit = manager.copyForAppOpen()
+            savedAtExit = defaults.persistentDomain(forName: suite)
+        }
+        try await changeSettings(o)
+        manager.onCancel = nil
+        defaults.setPersistentDomain(try XCTUnwrap(savedAtExit), forName: suite)
+        manager.resetRegistrations()
+        for (id, request) in try XCTUnwrap(liveAtExit).requests {
+            try await manager.schedule(id: id, configuration: request)
+        }
+        XCTAssertEqual(try manager.alarms.filter { $0.schedule == .fixed(next) }.count, 2)
+        let relaunched = launchStore()
+        XCTAssertEqual(try manager.alarms.filter { $0.schedule == .fixed(next) }.count, 1)
+        await relaunched.handleAppOpened()
+        try makeDue(o.id)
+        try await ring(o, observed: false)
+        try await performStopIntent(o.id)
+        let regs = try manager.alarms
+        XCTAssertEqual(regs.filter { $0.schedule == .fixed(next) }.count, 1)
+    }
+}
