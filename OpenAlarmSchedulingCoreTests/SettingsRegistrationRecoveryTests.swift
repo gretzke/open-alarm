@@ -45,6 +45,8 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         let store = occurrence.store
         var draft = AlarmDraft(alarm: occurrence.alarm)
         draft.time = .now.addingTimeInterval(-180)
+        var attempted: [UUID: AlertReference] = [:]
+        manager.onScheduleFailure = { [references] id in attempted[id] = references.reference(alarmKitID: id) }
         manager.failAllSchedules = true
         try await store.updateNextAlarmOccurrence(occurrence.alarm, with: draft)
         manager.failAllSchedules = false
@@ -53,7 +55,11 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
             XCTAssertEqual(manager.calls.filter { $0 == .schedule(id) }.count, 2)
         }
         XCTAssertTrue(manager.requests.isEmpty)
-        try makeDue(XCTUnwrap(original.bridgeAlarmIDs.first))
+        let first = try XCTUnwrap(original.bridgeAlarmIDs.first)
+        XCTAssertNil(references.reference(alarmKitID: first))
+        // Recreate the stale reference left by older versions.
+        references.record(try XCTUnwrap(attempted[first]), alarmKitID: first)
+        try makeDue(first)
         try await changeSettings(occurrence)
         let updated = try XCTUnwrap(store.alarms.first?.activeOverride)
         XCTAssertTrue(Set(updated.bridgeAlarmIDs).isDisjoint(with: original.bridgeAlarmIDs))
@@ -73,18 +79,29 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
     func testFailedSettingsReschedule() async throws {
         let occurrence = try await prepare(.repeating, age: 20 * 60)
         let id = occurrence.id
+        var attempted: AlertReference?
+        manager.onScheduleFailure = { [references] id in attempted = references.reference(alarmKitID: id) }
         manager.failScheduleID = id
         let start = manager.calls.count
         try await changeSettings(occurrence)
         manager.failScheduleID = nil
         XCTAssertEqual(Array(manager.calls.dropFirst(start)), [.stop(id), .cancel(id), .schedule(id)])
+        XCTAssertNil(references.reference(alarmKitID: id))
+        // Older versions left the reference behind after a failed settings change.
+        references.record(try XCTUnwrap(attempted), alarmKitID: id)
         try makeDue(id)
         try await checkRecovery(occurrence)
+
+        let newer = AlertReference(expectedFireDate: .now.addingTimeInterval(300),
+                                   ringtoneID: initialSettings.ringtoneID, parentAlarmID: id)
+        manager.onScheduleFailure = { [references] id in references.record(newer, alarmKitID: id) }
+        manager.failScheduleID = id
+        try await changeSettings(occurrence)
+        XCTAssertEqual(references.reference(alarmKitID: id), newer)
     }
 
-    func testFailedRepeatingSnooze() async throws {
-        let occurrence = try await prepare(.repeating)
-        try await ring(occurrence)
+    private func failSnooze(_ occurrence: Occurrence, observed: Bool = true) async throws {
+        try await ring(occurrence, observed: observed)
         manager.failScheduleID = occurrence.id
         do {
             try await snooze(occurrence)
@@ -93,10 +110,65 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
             XCTAssertEqual((error as NSError).code, 43)
         }
         manager.failScheduleID = nil
+    }
+
+    func testFailedRepeatingSnooze() async throws {
+        let occurrence = try await prepare(.repeating)
+        try await failSnooze(occurrence)
         await occurrence.store.handleAppOpened()
         XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 1)
         XCTAssertNil(references.reference(alarmKitID: occurrence.id))
         try await checkRecovery(occurrence)
+    }
+
+    func testFailedSettingsAfterFailedSnoozeNearNextAlarm() async throws {
+        // Yesterday's ring failed to snooze. The next daily ring is about 30 minutes away.
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1,
+                                                            to: Date.now.addingTimeInterval(1800)))
+        let occurrence = try await prepare(.repeating, age: -yesterday.timeIntervalSinceNow)
+        try await failSnooze(occurrence)
+        await occurrence.store.handleAppOpened()
+        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 1)
+        let id = occurrence.id
+        manager.failScheduleID = id
+        let start = manager.calls.count
+        try await changeSettings(occurrence)
+        manager.failScheduleID = nil
+        XCTAssertEqual(Array(manager.calls.dropFirst(start)), [.stop(id), .cancel(id), .schedule(id)])
+        try await checkRecovery(occurrence)
+        let next = try XCTUnwrap(references.reference(alarmKitID: id))
+        XCTAssertLessThan(next.expectedFireDate.timeIntervalSinceNow, SchedulingConstants.snoozedBridgeHorizonSeconds)
+    }
+
+    func testFailedBridgeRebuildAfterFailedSnoozeNearNextAlarm() async throws {
+        // No app update has restored the daily alarm after its five bridges expired.
+        let first = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -5,
+                                                        to: Date.now.addingTimeInterval(1800)))
+        let occurrence = try await prepare(.modified, age: -first.timeIntervalSinceNow)
+        try await failSnooze(occurrence, observed: false)
+        let alarm = try XCTUnwrap(persistence.loadUserAlarms().first)
+        XCTAssertEqual(alarm.snoozeCount, 1)
+        for id in try XCTUnwrap(alarm.activeOverride).bridgeAlarmIDs.dropFirst() {
+            XCTAssertLessThan(try XCTUnwrap(references.reference(alarmKitID: id)).expectedFireDate, .now)
+            try manager.cancel(id: id)
+        }
+        let current = Occurrence(kind: .modified, alarm: alarm, store: launchStore())
+        manager.failAllSchedules = true
+        try await changeSettings(current)
+        manager.failAllSchedules = false
+        let failed = try XCTUnwrap(current.store.alarms.first?.activeOverride)
+        XCTAssertNotEqual(failed.bridgeAlarmIDs, alarm.activeOverride?.bridgeAlarmIDs)
+        for id in failed.bridgeAlarmIDs {
+            XCTAssertEqual(manager.calls.filter { $0 == .schedule(id) }.count, 2)
+        }
+        XCTAssertTrue(manager.requests.isEmpty)
+        try await changeSettings(current)
+        let updated = try XCTUnwrap(current.store.alarms.first?.activeOverride)
+        XCTAssertTrue(Set(updated.bridgeAlarmIDs).isDisjoint(with: failed.bridgeAlarmIDs))
+        XCTAssertEqual(Set(manager.requests.keys), Set(updated.bridgeAlarmIDs))
+        let next = try XCTUnwrap(references.reference(alarmKitID: XCTUnwrap(updated.bridgeAlarmIDs.first)))
+        XCTAssertGreaterThan(next.expectedFireDate, .now)
+        XCTAssertLessThan(next.expectedFireDate.timeIntervalSinceNow, SchedulingConstants.snoozedBridgeHorizonSeconds)
     }
 
     func testMissedRepeatingSnooze() async throws {

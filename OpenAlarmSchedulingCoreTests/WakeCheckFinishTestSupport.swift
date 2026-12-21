@@ -14,6 +14,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var failCancelIDs = Set<UUID>()
     var failScheduleID: UUID?
     var failAllSchedules = false
+    var onScheduleFailure: ((UUID) -> Void)?
     var failRead = false
     var holdID: UUID?
     var onHold: (() -> Void)?
@@ -39,7 +40,10 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     func schedule(id: UUID, configuration: AlarmSchedulingRequest) async throws {
         calls.append(.schedule(id))
-        if failAllSchedules || id == failScheduleID { throw NSError(domain: "FinishTests", code: 43) }
+        if failAllSchedules || id == failScheduleID {
+            onScheduleFailure?(id)
+            throw NSError(domain: "FinishTests", code: 43)
+        }
         if id == holdID {
             holdID = nil
             await withCheckedContinuation { continuation in
@@ -550,8 +554,8 @@ extension ActiveOccurrenceTestCase {
                            tone: initialSettings.ringtoneID, file: file, line: line)
     }
 
-    func checkSnoozeBeforeReload(_ kind: AlarmKind) async throws {
-        let occurrence = try await prepare(kind)
+    func checkSnoozeBeforeReload(_ kind: AlarmKind, napDefaults: Bool = false) async throws {
+        let occurrence = try await prepare(kind, napDefaults: napDefaults)
         try await ring(occurrence, observed: false)
         let date = try await snooze(occurrence, observed: false)
         XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 0)

@@ -1526,19 +1526,22 @@ final class AlarmStore: ObservableObject {
                 schedule: runtimeSchedule,
                 ringtoneID: ringtoneID
             )
+            let reference = recordAlertReference(
+                alarmKitID: alarm.id,
+                for: alarm,
+                parentAlarmID: alarm.id,
+                ringtoneID: ringtoneID
+            )
             do {
-                recordAlertReference(
-                    alarmKitID: alarm.id,
-                    for: alarm,
-                    parentAlarmID: alarm.id,
-                    ringtoneID: ringtoneID
-                )
                 try await scheduleParent(
                     id: alarm.id, configuration: config, reason: "settings-changed",
                     at: alarm.trigger.diagnosticTime, replaced: replaced
                 )
                 persistLastScheduledRingtoneID(ringtoneID, for: alarm.id)
             } catch {
+                if alertReferenceStore.reference(alarmKitID: alarm.id) == reference {
+                    alertReferenceStore.clear(alarmKitID: alarm.id)
+                }
                 Self.logger.error("Force reschedule failed for \(alarm.id): \((error as NSError).domain):\((error as NSError).code)")
             }
         }
@@ -1738,16 +1741,19 @@ final class AlarmStore: ObservableObject {
             Self.logger.warning("Bridge schedule failed for \(bridgeID), retrying: \((error as NSError).domain):\((error as NSError).code)")
             try? alarmManager.stop(id: bridgeID)
             try? alarmManager.cancel(id: bridgeID)
+            let reference = recordAlertReference(
+                alarmKitID: bridgeID,
+                expectedFireDate: date,
+                ringtoneID: ringtoneID,
+                parentAlarmID: currentParent.id
+            )
             do {
-                recordAlertReference(
-                    alarmKitID: bridgeID,
-                    expectedFireDate: date,
-                    ringtoneID: ringtoneID,
-                    parentAlarmID: currentParent.id
-                )
                 try await alarmManager.schedule(id: bridgeID, configuration: config)
                 persistLastScheduledRingtoneID(ringtoneID, for: currentParent.id)
             } catch {
+                if alertReferenceStore.reference(alarmKitID: bridgeID) == reference {
+                    alertReferenceStore.clear(alarmKitID: bridgeID)
+                }
                 Self.logger.error("Bridge retry failed for \(bridgeID): \((error as NSError).domain):\((error as NSError).code)")
             }
         }
@@ -1801,32 +1807,33 @@ final class AlarmStore: ObservableObject {
         alarm.resolvedSharedSettings(defaults: resolvedDefaultsForAlarm(alarm))
     }
 
+    @discardableResult
     private func recordAlertReference(
         alarmKitID: UUID,
         expectedFireDate: Date,
         ringtoneID: String,
         parentAlarmID: UUID
-    ) {
-        alertReferenceStore.record(
-            AlertReference(
-                expectedFireDate: expectedFireDate,
-                ringtoneID: RingtoneCatalog.resolve(ringtoneID).id,
-                parentAlarmID: parentAlarmID
-            ),
-            alarmKitID: alarmKitID
+    ) -> AlertReference {
+        let reference = AlertReference(
+            expectedFireDate: expectedFireDate,
+            ringtoneID: RingtoneCatalog.resolve(ringtoneID).id,
+            parentAlarmID: parentAlarmID
         )
+        alertReferenceStore.record(reference, alarmKitID: alarmKitID)
+        return reference
     }
 
+    @discardableResult
     private func recordAlertReference(
         alarmKitID: UUID,
         for alarm: UserAlarm,
         parentAlarmID: UUID,
         ringtoneID: String
-    ) {
+    ) -> AlertReference {
         // Schedule may proceed even when recurrence math cannot yield a date;
         // write a conservative reference so every registration still has a parent mapping.
         let expectedFireDate = nextExpectedFireDate(for: alarm) ?? .now
-        recordAlertReference(
+        return recordAlertReference(
             alarmKitID: alarmKitID,
             expectedFireDate: expectedFireDate,
             ringtoneID: ringtoneID,

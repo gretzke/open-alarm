@@ -16,6 +16,10 @@ final class SettingsChangeDuringSnoozeTests: ActiveOccurrenceTestCase {
         try await checkSnoozeBeforeReload(.nap)
     }
 
+    func testNapSnoozeBeforeReloadWithNapDefaults() async throws {
+        try await checkSnoozeBeforeReload(.nap, napDefaults: true)
+    }
+
     func testOneTimeSnoozeKeepsFixedDate() async throws {
         for kind in [AlarmKind.disposable, .kept] {
             for change in Change.allCases {
