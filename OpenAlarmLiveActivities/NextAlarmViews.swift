@@ -100,20 +100,41 @@ private struct WidgetStatus: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else if inline {
-            Label("widget_no_alarm", systemImage: "alarm.slash")
+            Label("widget_no_alarm", systemImage: "bell.slash")
         } else {
             let layout = rect ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: circle ? 3 : 10))
             layout {
-                Image(systemName: "alarm.slash")
-                    .font(.system(size: rect || circle ? 22 : 32))
+                SlashedAlarm(size: circle ? 19 : rect ? 22 : 32)
                     .foregroundStyle(rect || circle ? .primary : ink.secondary)
                 Text("widget_no_alarm")
-                    .font(.system(size: circle ? 12 : rect ? 17 : min(size, 26), weight: .semibold, design: .rounded))
+                    .font(.system(size: circle ? 10 : rect ? 17 : min(size, 26), weight: .semibold, design: .rounded))
                     .lineLimit(1).minimumScaleFactor(0.85)
+                    .frame(maxWidth: circle ? 48 : nil)
                     .foregroundStyle(rect || circle ? .primary : ink.primary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: rect ? .leading : .center)
         }
+    }
+}
+
+// iOS 26.5 has no alarm.slash symbol. Draw the slash with a transparent
+// border so the alarm stays legible against the host's wallpaper and tint.
+private struct SlashedAlarm: View {
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Image(systemName: "alarm").font(.system(size: size))
+            Capsule()
+                .frame(width: size * 1.25, height: size * 0.19)
+                .rotationEffect(.degrees(45))
+                .blendMode(.destinationOut)
+            Capsule()
+                .frame(width: size * 1.25, height: size * 0.085)
+                .rotationEffect(.degrees(45))
+        }
+        .compositingGroup()
+        .frame(width: size, height: size)
     }
 }
 
@@ -130,23 +151,32 @@ private struct LockRing: View {
                 let time = ring.isFixed ? Text(ring.date, style: .time) : Text(verbatim: ring.time)
                 Text("\(day) \(time)")
             } icon: { Image(systemName: ring.symbol) }
-        } else {
-            VStack(alignment: circle ? .center : .leading, spacing: circle ? 1 : 3) {
-                if circle {
-                    Image(systemName: ring.symbol).font(.system(size: 15))
-                } else {
-                    RingDay(ring: ring, reference: reference, size: 15, symbol: 18)
-                }
-                RingTime(ring: ring, size: circle ? 21 : 40, circle: circle)
-                    .frame(height: circle ? 24 : 45)
-                if circle {
+        } else if circle {
+            GeometryReader { proxy in
+                // The lock screen can give us a 58 pt disc. Keep the time
+                // on the equator and the shorter rows inside its chords.
+                let side = min(proxy.size.width, proxy.size.height)
+                let scale = side / 72
+                ZStack {
+                    Image(systemName: ring.symbol)
+                        .font(.system(size: 15 * scale))
+                        .offset(y: -19 * scale)
+                    RingTime(ring: ring, size: 21 * scale, circle: true)
+                        .frame(width: 62 * scale, height: 24 * scale)
                     Text(verbatim: ring.day(from: reference, compact: true))
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .font(.system(size: 11 * scale, weight: .semibold, design: .rounded))
                         .minimumScaleFactor(0.8).lineLimit(1)
+                        .frame(width: 51 * scale)
+                        .offset(y: 18 * scale)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(.horizontal, circle ? 5 : 0)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: circle ? .center : .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                RingDay(ring: ring, reference: reference, size: 15, symbol: 18)
+                RingTime(ring: ring, size: 40).frame(height: 45)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
     }
 }
