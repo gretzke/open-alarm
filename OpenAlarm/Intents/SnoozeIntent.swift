@@ -102,7 +102,12 @@ struct SnoozeIntent: LiveActivityIntent {
 
         // Stop first, cancel, then schedule fresh
         try? AlarmManager.shared.stop(id: id)
-        try? AlarmManager.shared.cancel(id: id)
+        do {
+            try AlarmManager.shared.cancel(id: id)
+            if id == alarm.id { IntentDiagnostics.alarm(.cancel, id: id, reason: "snooze") }
+        } catch {
+            if id == alarm.id { IntentDiagnostics.alarm(.cancel, id: id, reason: "snooze", error: error) }
+        }
         AlertReferenceStore().record(
             AlertReference(
                 expectedFireDate: snoozeDate,
@@ -111,7 +116,12 @@ struct SnoozeIntent: LiveActivityIntent {
             ),
             alarmKitID: id
         )
-        _ = try? await AlarmManager.shared.schedule(id: id, configuration: config)
+        do {
+            _ = try await AlarmManager.shared.schedule(id: id, configuration: config)
+            if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format()) }
+        } catch {
+            if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format(), error: error) }
+        }
 
         if alarm.isNap {
             let updatedNap = alarm
@@ -128,7 +138,7 @@ struct SnoozeIntent: LiveActivityIntent {
             try await continueInForeground(alwaysConfirm: false)
             IntentDiagnostics.log("SnoozeIntent foreground success case=limit")
         } catch {
-            IntentDiagnostics.log("SnoozeIntent foreground failed case=limit error=\(error.localizedDescription)")
+            IntentDiagnostics.log("SnoozeIntent foreground failed case=limit error=\((error as NSError).domain):\((error as NSError).code)")
         }
     }
 }

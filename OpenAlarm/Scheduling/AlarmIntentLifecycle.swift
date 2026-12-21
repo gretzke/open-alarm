@@ -81,7 +81,7 @@ enum AlarmIntentLifecycle {
             )
             try await alarmManager.schedule(id: newID, configuration: config)
         } catch {
-            IntentDiagnostics.log("StopIntent backstop schedule retry id=\(newID.uuidString) parent=\(alarm.id.uuidString) error=\(error.localizedDescription)")
+            IntentDiagnostics.log("StopIntent backstop schedule retry id=\(newID.uuidString) parent=\(alarm.id.uuidString) error=\((error as NSError).domain):\((error as NSError).code)")
             try? alarmManager.stop(id: newID)
             try? alarmManager.cancel(id: newID)
             do {
@@ -96,7 +96,7 @@ enum AlarmIntentLifecycle {
                 )
                 try await alarmManager.schedule(id: newID, configuration: config)
             } catch {
-                IntentDiagnostics.log("StopIntent backstop schedule failed id=\(newID.uuidString) parent=\(alarm.id.uuidString) error=\(error.localizedDescription)")
+                IntentDiagnostics.log("StopIntent backstop schedule failed id=\(newID.uuidString) parent=\(alarm.id.uuidString) error=\((error as NSError).domain):\((error as NSError).code)")
                 return
             }
         }
@@ -196,8 +196,12 @@ enum AlarmIntentLifecycle {
         cancelNotification: @MainActor (String) -> Void
     ) async {
         var alarms = persistence.loadUserAlarms()
+        let previousCount = alarms.count
         alarms.removeAll { $0.id == napID }
         persistence.saveUserAlarms(alarms)
+        if alarms.count < previousCount {
+            IntentDiagnostics.alarm(.delete, id: napID, reason: "nap-delete", defaults: defaults)
+        }
         LastRingtoneStore.clear(forAlarm: napID, defaults: defaults)
 
         var pendingDisarm = persistence.loadPendingDisarmAlarmIDs()
@@ -228,6 +232,11 @@ enum AlarmIntentLifecycle {
         }
 
         try? alarmManager.stop(id: napID)
-        try? alarmManager.cancel(id: napID)
+        do {
+            try alarmManager.cancel(id: napID)
+            IntentDiagnostics.alarm(.cancel, id: napID, reason: "nap-delete", defaults: defaults)
+        } catch {
+            IntentDiagnostics.alarm(.cancel, id: napID, reason: "nap-delete", error: error, defaults: defaults)
+        }
     }
 }

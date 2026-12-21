@@ -80,7 +80,12 @@ struct NapExtendIntent: LiveActivityIntent {
         )
 
         try? AlarmManager.shared.stop(id: id)
-        try? AlarmManager.shared.cancel(id: id)
+        do {
+            try AlarmManager.shared.cancel(id: id)
+            IntentDiagnostics.alarm(.cancel, id: id, reason: "nap-extend")
+        } catch {
+            IntentDiagnostics.alarm(.cancel, id: id, reason: "nap-extend", error: error)
+        }
         AlertReferenceStore().record(
             AlertReference(
                 expectedFireDate: updatedTarget,
@@ -89,7 +94,12 @@ struct NapExtendIntent: LiveActivityIntent {
             ),
             alarmKitID: id
         )
-        _ = try? await AlarmManager.shared.schedule(id: id, configuration: config)
+        do {
+            _ = try await AlarmManager.shared.schedule(id: id, configuration: config)
+            IntentDiagnostics.alarm(.schedule, id: id, reason: "nap-extend", at: updatedTarget.ISO8601Format())
+        } catch {
+            IntentDiagnostics.alarm(.schedule, id: id, reason: "nap-extend", at: updatedTarget.ISO8601Format(), error: error)
+        }
 
         let updatedNap = nap
         await MainActor.run {
@@ -148,7 +158,12 @@ struct NapPauseIntent: LiveActivityIntent {
         persistence.saveUserAlarms(alarms)
 
         try? AlarmManager.shared.stop(id: id)
-        try? AlarmManager.shared.cancel(id: id)
+        do {
+            try AlarmManager.shared.cancel(id: id)
+            IntentDiagnostics.alarm(.cancel, id: id, reason: "nap-pause")
+        } catch {
+            IntentDiagnostics.alarm(.cancel, id: id, reason: "nap-pause", error: error)
+        }
 
         let updatedNap = nap
         await MainActor.run {
@@ -224,7 +239,12 @@ struct NapResumeIntent: LiveActivityIntent {
         )
 
         try? AlarmManager.shared.stop(id: id)
-        try? AlarmManager.shared.cancel(id: id)
+        do {
+            try AlarmManager.shared.cancel(id: id)
+            IntentDiagnostics.alarm(.cancel, id: id, reason: "nap-resume")
+        } catch {
+            IntentDiagnostics.alarm(.cancel, id: id, reason: "nap-resume", error: error)
+        }
         AlertReferenceStore().record(
             AlertReference(
                 expectedFireDate: newTarget,
@@ -233,7 +253,12 @@ struct NapResumeIntent: LiveActivityIntent {
             ),
             alarmKitID: id
         )
-        _ = try? await AlarmManager.shared.schedule(id: id, configuration: config)
+        do {
+            _ = try await AlarmManager.shared.schedule(id: id, configuration: config)
+            IntentDiagnostics.alarm(.schedule, id: id, reason: "nap-resume", at: newTarget.ISO8601Format())
+        } catch {
+            IntentDiagnostics.alarm(.schedule, id: id, reason: "nap-resume", at: newTarget.ISO8601Format(), error: error)
+        }
 
         let updatedNap = nap
         await MainActor.run {

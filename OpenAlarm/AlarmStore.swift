@@ -20,6 +20,31 @@ struct AlarmListPresentation: Identifiable {
     var id: UUID { alarm.id }
 }
 
+private extension AlarmEvent {
+    var diagnosticReason: String {
+        switch self {
+        case .enabled: "enabled"
+        case .disabled: "disabled"
+        case .deleted: "user-delete"
+        case .updated: "updated"
+        case .disarmRequested: "disarm-requested"
+        case .challengeCompleted: "challenge-completed"
+        case .wakeCheckConfirmed: "wake-check-ended"
+        case .overrideActivated: "override-activated"
+        case .overrideRestored: "override-restored"
+        }
+    }
+}
+
+private extension AlarmTrigger {
+    var diagnosticTime: String {
+        switch self {
+        case .fixed(let date): date.ISO8601Format()
+        case .time(let hour, let minute): String(format: "%02d:%02d", hour, minute)
+        }
+    }
+}
+
 // MARK: - AlarmStore
 
 @MainActor
@@ -94,6 +119,15 @@ final class AlarmStore: ObservableObject {
         persistence.loadPendingDisarmAlarmIDs()
     }
 
+    var storedAlarmDiagnostics: [String] {
+        alarms.map { alarm in
+            let days = alarm.sortedRepeatDays.map { String($0.rawValue) }.joined(separator: ",")
+            let recurrence = alarm.isRepeating ? "repeating days=\(days)" : "one-time"
+            return "id=\(alarm.id.uuidString) createdAt=\(alarm.createdAt.ISO8601Format()) enabled=\(alarm.isEnabled)"
+                + " recurrence=\(recurrence) time=\(alarm.trigger.diagnosticTime) deleteAfterUse=\(alarm.deleteAfterUse)"
+        }
+    }
+
     private var isInteractivelyVisible: Bool { environment.isInteractivelyVisible() }
 
     // MARK: - Dependencies
@@ -109,6 +143,7 @@ final class AlarmStore: ObservableObject {
     private let wakeCheckNotificationService: any WakeUpCheckNotificationServicing
     private var alarmUpdatesTask: Task<Void, Never>?
     private(set) var settingsRescheduleTask: Task<Void, Never>?
+    private var lastSettingsLog: [UUID: (outcome: (String, String), instant: ContinuousClock.Instant)] = [:]
     private var wakeCheckConfirmationObserver: Any?
     private var disarmChallengeObserver: Any?
     private var protectedDataAvailableObserver: Any?
@@ -263,9 +298,9 @@ final class AlarmStore: ObservableObject {
             let registrations = runtimeAlarms
                 .map { "\($0.id.uuidString):\(String(describing: $0.state))" }
                 .joined(separator: ",")
-            IntentDiagnostics.log("AppOpened runtime ids=[\(registrations)]")
+            IntentDiagnostics.log("AppOpened runtime ids=[\(registrations)]", defaults: defaults)
         } else {
-            IntentDiagnostics.log("AppOpened runtime read failed")
+            IntentDiagnostics.log("AppOpened runtime read failed", defaults: defaults)
         }
         permissionStatus = permissionService.currentStatus()
         refreshLiveActivityAuthorizationStatus()
@@ -340,7 +375,7 @@ final class AlarmStore: ObservableObject {
             backUpAlarmSettingsAfterLocalChange()
         }
 
-        await process(event: .enabled, for: alarm.id)
+        await process(event: .enabled, for: alarm.id, reason: "created")
     }
 
     // MARK: - Update Alarm
@@ -471,7 +506,7 @@ final class AlarmStore: ObservableObject {
 
     // MARK: - Delete Alarm
 
-    func deleteAlarm(_ alarm: UserAlarm) {
+    func deleteAlarm(_ alarm: UserAlarm, reason: String = "user-delete") {
         let shouldStopNapActivity = alarm.isNap
 
         // Clean up pending disarm state if active
@@ -518,13 +553,14 @@ final class AlarmStore: ObservableObject {
             case .cancelAlarmKit(let ids):
                 for id in ids {
                     try? alarmManager.stop(id: id)
-                    try? alarmManager.cancel(id: id)
+                    cancelRegistration(id: id, reason: id == alarm.id ? reason : nil)
                 }
             case .deleteAlarm(let id):
                 alarms.removeAll { $0.id == id }
                 runtimePhases.removeValue(forKey: id)
                 remoteStates.removeValue(forKey: id)
                 saveAlarms()
+                IntentDiagnostics.alarm(.delete, id: id, reason: reason, defaults: defaults)
                 deletedAlarm = true
             case .scheduleAlarmKit, .persist:
                 break
@@ -592,7 +628,7 @@ final class AlarmStore: ObservableObject {
 
         markWakeCheckSessionModified(for: alarm.id)
 
-        await process(event: enabled ? .enabled : .disabled, for: alarm.id)
+        await process(event: enabled ? .enabled : .disabled, for: alarm.id, reason: enabled ? "enabled" : "disabled")
     }
 
     // MARK: - Create Nap (unified code path)
@@ -607,7 +643,7 @@ final class AlarmStore: ObservableObject {
 
         // Remove existing nap if any
         if let existingNap = activeNap {
-            deleteAlarm(existingNap)
+            deleteAlarm(existingNap, reason: "nap-replaced")
         }
 
         // 0 minutes = 5 seconds (testing mode)
@@ -626,7 +662,7 @@ final class AlarmStore: ObservableObject {
         saveAlarms()
         backUpAlarmSettingsAfterLocalChange()
 
-        await process(event: .enabled, for: alarm.id)
+        await process(event: .enabled, for: alarm.id, reason: "nap-created")
         syncNapLiveActivity()
     }
 
@@ -642,7 +678,7 @@ final class AlarmStore: ObservableObject {
         alarms[index].updatedAt = .now
         saveAlarms()
 
-        await process(event: .disabled, for: nap.id)
+        await process(event: .disabled, for: nap.id, reason: "nap-pause")
         syncNapLiveActivity()
     }
 
@@ -660,7 +696,7 @@ final class AlarmStore: ObservableObject {
         alarms[index].updatedAt = .now
         saveAlarms()
 
-        await process(event: .enabled, for: nap.id)
+        await process(event: .enabled, for: nap.id, reason: "nap-resume")
         syncNapLiveActivity()
     }
 
@@ -690,7 +726,7 @@ final class AlarmStore: ObservableObject {
         alarms[index].fixedTriggerDate = currentTarget.addingTimeInterval(addedSeconds)
         saveAlarms()
 
-        await process(event: .updated, for: nap.id)
+        await process(event: .updated, for: nap.id, reason: "nap-extend")
         syncNapLiveActivity()
     }
 
@@ -698,7 +734,7 @@ final class AlarmStore: ObservableObject {
 
     func deleteNap() {
         guard let nap = activeNap else { return }
-        deleteAlarm(nap)
+        deleteAlarm(nap, reason: "nap-delete")
     }
 
     // MARK: - Schedule Try-Out (unified code path)
@@ -714,7 +750,7 @@ final class AlarmStore: ObservableObject {
         // Remove existing tryOuts
         let existing = alarms.filter { $0.isTryOut }
         for alarm in existing {
-            deleteAlarm(alarm)
+            deleteAlarm(alarm, reason: "try-out-replaced")
         }
 
         let triggerDate = Date.now.addingTimeInterval(seconds)
@@ -741,7 +777,7 @@ final class AlarmStore: ObservableObject {
         alarms = sortAlarms(alarms)
         saveAlarms()
 
-        await process(event: .enabled, for: alarm.id)
+        await process(event: .enabled, for: alarm.id, reason: "try-out")
     }
 
     // MARK: - Settings
@@ -918,7 +954,7 @@ final class AlarmStore: ObservableObject {
         for (alarmID, session) in sessions {
             wakeCheckNotificationService.cancelNotification(id: session.notificationID)
             try? alarmManager.stop(id: alarmID)
-            try? alarmManager.cancel(id: alarmID)
+            cancelRegistration(id: alarmID, reason: "wake-check-disabled")
 
             guard let index = alarms.firstIndex(where: { $0.id == alarmID }) else { continue }
             let alarm = alarms[index]
@@ -978,7 +1014,7 @@ final class AlarmStore: ObservableObject {
                   alarm.isEnabled,
                   alarm.activeOverride == nil,
                   wakeCheckSessions[alarmID] == nil else { continue }
-            await process(event: .enabled, for: alarmID)
+            await process(event: .enabled, for: alarmID, reason: "wake-check-disabled")
         }
     }
 
@@ -993,7 +1029,7 @@ final class AlarmStore: ObservableObject {
         // Cancel the wake-check notification and backup alarm
         wakeCheckNotificationService.cancelNotification(id: session.notificationID)
         try? alarmManager.stop(id: alarmID)
-        try? alarmManager.cancel(id: alarmID)
+        cancelRegistration(id: alarmID, reason: "wake-check-confirmed")
 
         // Remove session
         wakeCheckSessions.removeValue(forKey: alarmID)
@@ -1026,7 +1062,7 @@ final class AlarmStore: ObservableObject {
         // is persisted by the state machine's `.persist` effect.
         var effectAlarm = alarm
         for effect in result.effects {
-            await executeSideEffect(effect, for: effectAlarm)
+            await executeSideEffect(effect, for: effectAlarm, reason: "wake-check-ended")
             if case .persist(let updated) = effect {
                 effectAlarm = updated
             }
@@ -1076,14 +1112,16 @@ final class AlarmStore: ObservableObject {
                         ringtoneID: ringtoneID
                     )
                     try? alarmManager.stop(id: alarmID)
-                    try? alarmManager.cancel(id: alarmID)
+                    cancelRegistration(id: alarmID, reason: "wake-check-grace")
                     recordAlertReference(
                         alarmKitID: alarmID,
                         expectedFireDate: newDeadline,
                         ringtoneID: ringtoneID,
                         parentAlarmID: alarm.id
                     )
-                    try? await alarmManager.schedule(id: alarmID, configuration: config)
+                    try? await scheduleParent(
+                        id: alarmID, configuration: config, reason: "wake-check-grace", at: newDeadline.ISO8601Format()
+                    )
                 }
 
                 return newDeadline
@@ -1191,7 +1229,7 @@ final class AlarmStore: ObservableObject {
             alertStartedAt: alertStartedAt,
             ringtone: ringtone
         )
-        IntentDiagnostics.log("AlarmStore disarm presentation shown alarm=\(alarm.id.uuidString)")
+        IntentDiagnostics.log("AlarmStore disarm presentation shown alarm=\(alarm.id.uuidString)", defaults: defaults)
     }
 
     func completeDisarmChallenge(for alarmID: UUID) async {
@@ -1262,9 +1300,9 @@ final class AlarmStore: ObservableObject {
         if let staleBackstopID = BackstopSlotStore.backstopID(forParent: alarmID, defaults: defaults) {
             if cancelBackstopRegistration(id: staleBackstopID) {
                 BackstopSlotStore.clear(forParent: alarmID, defaults: defaults)
-                IntentDiagnostics.log("AlarmStore completion revoked late backstop parent=\(alarmID.uuidString) id=\(staleBackstopID.uuidString)")
+                IntentDiagnostics.log("AlarmStore completion revoked late backstop parent=\(alarmID.uuidString) id=\(staleBackstopID.uuidString)", defaults: defaults)
             } else {
-                IntentDiagnostics.log("AlarmStore completion backstop cancel failed retained parent=\(alarmID.uuidString) id=\(staleBackstopID.uuidString)")
+                IntentDiagnostics.log("AlarmStore completion backstop cancel failed retained parent=\(alarmID.uuidString) id=\(staleBackstopID.uuidString)", defaults: defaults)
             }
         }
 
@@ -1358,7 +1396,9 @@ final class AlarmStore: ObservableObject {
             ringtoneID: ringtoneID,
             parentAlarmID: alarm.id
         )
-        try? await alarmManager.schedule(id: alarmID, configuration: config)
+        try? await scheduleParent(
+            id: alarmID, configuration: config, reason: "wake-check-backup", at: deadlineAt.ISO8601Format()
+        )
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
         await reconcileLateWakeCheckBackupWrite(alarmID: alarmID, cycle: newCycle)
     }
@@ -1393,7 +1433,9 @@ final class AlarmStore: ObservableObject {
                 ringtoneID: ringtoneID,
                 parentAlarmID: alarm.id
             )
-            try? await alarmManager.schedule(id: alarmID, configuration: config)
+            try? await scheduleParent(
+                id: alarmID, configuration: config, reason: "late-backup", at: current.deadlineAt.ISO8601Format()
+            )
             return
         }
 
@@ -1401,10 +1443,10 @@ final class AlarmStore: ObservableObject {
         // confirm branch left behind (R-7.7): a re-armed canonical schedule
         // for an enabled, non-overridden alarm, an empty slot otherwise.
         if alarm.isEnabled, alarm.activeOverride == nil, alarm.lifecycleState == .scheduled {
-            await scheduleAlarm(alarm)
+            await scheduleAlarm(alarm, reason: "late-backup")
         } else {
             try? alarmManager.stop(id: alarmID)
-            try? alarmManager.cancel(id: alarmID)
+            cancelRegistration(id: alarmID, reason: "late-backup")
         }
     }
 
@@ -1469,7 +1511,7 @@ final class AlarmStore: ObservableObject {
             guard alarm.isRepeating || !hasDisarmInProgress(for: alarm) else { return }
 
             try? alarmManager.stop(id: alarm.id)
-            try? alarmManager.cancel(id: alarm.id)
+            let replaced = cancelRegistration(id: alarm.id, reason: nil)
 
             let runtimeSchedule = AlarmSchedule.runtimeSchedule(for: alarm)
             let ringtoneID = nextRingtoneID(for: alarm)
@@ -1485,15 +1527,64 @@ final class AlarmStore: ObservableObject {
                     parentAlarmID: alarm.id,
                     ringtoneID: ringtoneID
                 )
-                try await alarmManager.schedule(id: alarm.id, configuration: config)
+                try await scheduleParent(
+                    id: alarm.id, configuration: config, reason: "settings-changed",
+                    at: alarm.trigger.diagnosticTime, replaced: replaced
+                )
                 persistLastScheduledRingtoneID(ringtoneID, for: alarm.id)
             } catch {
-                Self.logger.error("Force reschedule failed for \(alarm.id): \(error.localizedDescription)")
+                Self.logger.error("Force reschedule failed for \(alarm.id): \((error as NSError).domain):\((error as NSError).code)")
             }
         }
     }
 
-    private func scheduleAlarm(_ alarm: UserAlarm) async {
+    @discardableResult
+    private func cancelRegistration(id: UUID, reason: String?) -> Result<Void, Error> {
+        do {
+            try alarmManager.cancel(id: id)
+            if let reason { IntentDiagnostics.alarm(.cancel, id: id, reason: reason, defaults: defaults) }
+            return .success(())
+        } catch {
+            if let reason { IntentDiagnostics.alarm(.cancel, id: id, reason: reason, error: error, defaults: defaults) }
+            return .failure(error)
+        }
+    }
+
+    private func scheduleParent(
+        id: UUID, configuration: AlarmSchedulingRequest, reason: String, at: String,
+        replaced: Result<Void, Error>? = nil
+    ) async throws {
+        func logSchedule(error: Error? = nil) {
+            // Only settings changes combine a cancel and a schedule in one entry.
+            if let replaced {
+                func resultKey(_ error: Error?) -> String {
+                    guard let error = error as NSError? else { return "ok" }
+                    return "\(error.domain):\(error.code)"
+                }
+                let cancelResult: String = switch replaced {
+                case .success: "ok"
+                case .failure(let failure): resultKey(failure)
+                }
+                let outcome = (resultKey(error), cancelResult)
+                let now = ContinuousClock.now
+                if let last = lastSettingsLog[id], last.outcome == outcome, now - last.instant < .seconds(60) { return }
+                lastSettingsLog[id] = (outcome, now)
+            }
+            IntentDiagnostics.alarm(
+                .schedule, id: id, reason: reason, at: at, error: error, replaced: replaced, defaults: defaults
+            )
+        }
+
+        do {
+            try await alarmManager.schedule(id: id, configuration: configuration)
+            logSchedule()
+        } catch {
+            logSchedule(error: error)
+            throw error
+        }
+    }
+
+    private func scheduleAlarm(_ alarm: UserAlarm, reason: String) async {
         if alarm.activeOverride != nil {
             Self.logger.warning("Skipping canonical schedule for \(alarm.id) because override is still active")
             return
@@ -1514,12 +1605,15 @@ final class AlarmStore: ObservableObject {
                 parentAlarmID: alarm.id,
                 ringtoneID: ringtoneID
             )
-            try await alarmManager.schedule(id: alarm.id, configuration: config)
+            try await scheduleParent(
+                id: alarm.id, configuration: config, reason: reason,
+                at: alarm.trigger.diagnosticTime
+            )
             persistLastScheduledRingtoneID(ringtoneID, for: alarm.id)
         } catch {
-            Self.logger.warning("Schedule failed for \(alarm.id), retrying: \(error.localizedDescription)")
+            Self.logger.warning("Schedule failed for \(alarm.id), retrying: \((error as NSError).domain):\((error as NSError).code)")
             try? alarmManager.stop(id: alarm.id)
-            try? alarmManager.cancel(id: alarm.id)
+            cancelRegistration(id: alarm.id, reason: "schedule-retry")
             do {
                 recordAlertReference(
                     alarmKitID: alarm.id,
@@ -1527,10 +1621,13 @@ final class AlarmStore: ObservableObject {
                     parentAlarmID: alarm.id,
                     ringtoneID: ringtoneID
                 )
-                try await alarmManager.schedule(id: alarm.id, configuration: config)
+                try await scheduleParent(
+                    id: alarm.id, configuration: config, reason: "schedule-retry",
+                    at: alarm.trigger.diagnosticTime
+                )
                 persistLastScheduledRingtoneID(ringtoneID, for: alarm.id)
             } catch {
-                Self.logger.error("Retry schedule failed for \(alarm.id): \(error.localizedDescription)")
+                Self.logger.error("Retry schedule failed for \(alarm.id): \((error as NSError).domain):\((error as NSError).code)")
             }
         }
     }
@@ -1632,7 +1729,7 @@ final class AlarmStore: ObservableObject {
             try await alarmManager.schedule(id: bridgeID, configuration: config)
             persistLastScheduledRingtoneID(ringtoneID, for: currentParent.id)
         } catch {
-            Self.logger.warning("Bridge schedule failed for \(bridgeID), retrying: \(error.localizedDescription)")
+            Self.logger.warning("Bridge schedule failed for \(bridgeID), retrying: \((error as NSError).domain):\((error as NSError).code)")
             try? alarmManager.stop(id: bridgeID)
             try? alarmManager.cancel(id: bridgeID)
             do {
@@ -1645,7 +1742,7 @@ final class AlarmStore: ObservableObject {
                 try await alarmManager.schedule(id: bridgeID, configuration: config)
                 persistLastScheduledRingtoneID(ringtoneID, for: currentParent.id)
             } catch {
-                Self.logger.error("Bridge retry failed for \(bridgeID): \(error.localizedDescription)")
+                Self.logger.error("Bridge retry failed for \(bridgeID): \((error as NSError).domain):\((error as NSError).code)")
             }
         }
     }
@@ -1803,7 +1900,7 @@ final class AlarmStore: ObservableObject {
 
     /// Routes a state-changing event through AlarmStateMachine and executes
     /// the returned side effects. This keeps transitions explicit and testable.
-    func process(event: AlarmEvent, for alarmID: UUID) async {
+    func process(event: AlarmEvent, for alarmID: UUID, reason: String? = nil) async {
         guard let alarm = alarms.first(where: { $0.id == alarmID }) else { return }
 
         let currentPhase = runtimePhases[alarmID] ?? .idle
@@ -1822,21 +1919,21 @@ final class AlarmStore: ObservableObject {
         // reset snooze count when the re-arm configuration is built).
         var effectAlarm = alarm
         for effect in result.effects {
-            await executeSideEffect(effect, for: effectAlarm)
+            await executeSideEffect(effect, for: effectAlarm, reason: reason ?? event.diagnosticReason)
             if case .persist(let updated) = effect {
                 effectAlarm = updated
             }
         }
     }
 
-    private func executeSideEffect(_ effect: SchedulingSideEffect, for alarm: AlarmDefinition) async {
+    private func executeSideEffect(_ effect: SchedulingSideEffect, for alarm: AlarmDefinition, reason: String) async {
         switch effect {
         case .scheduleAlarmKit:
-            await scheduleAlarm(alarm)
+            await scheduleAlarm(alarm, reason: reason)
         case .cancelAlarmKit(let ids):
             for id in ids {
                 try? alarmManager.stop(id: id)
-                try? alarmManager.cancel(id: id)
+                cancelRegistration(id: id, reason: id == alarm.id ? reason : nil)
             }
         case .deleteAlarm(let id):
             alarms.removeAll { $0.id == id }
@@ -1844,6 +1941,7 @@ final class AlarmStore: ObservableObject {
             remoteStates.removeValue(forKey: id)
             LastRingtoneStore.clear(forAlarm: id, defaults: defaults)
             saveAlarms()
+            IntentDiagnostics.alarm(.delete, id: id, reason: reason, defaults: defaults)
         case .persist(let updatedAlarm):
             if let index = alarms.firstIndex(where: { $0.id == updatedAlarm.id }) {
                 alarms[index] = updatedAlarm
@@ -2080,7 +2178,7 @@ final class AlarmStore: ObservableObject {
             if BackstopSlotStore.backstopID(forParent: parentID, defaults: defaults) == backstopID {
                 BackstopSlotStore.clear(forParent: parentID, defaults: defaults)
             }
-            IntentDiagnostics.log("AlarmStore backstop swept parent=\(parentID.uuidString) id=\(backstopID.uuidString)")
+            IntentDiagnostics.log("AlarmStore backstop swept parent=\(parentID.uuidString) id=\(backstopID.uuidString)", defaults: defaults)
         }
 
         let activeIDs = Set(alarms.map(\.id))
@@ -2129,7 +2227,7 @@ final class AlarmStore: ObservableObject {
         guard !alarms.contains(where: { $0.id == alarmID }) else { return }
         wakeCheckNotificationService.cancelNotification(id: notificationID)
         try? alarmManager.stop(id: alarmID)
-        try? alarmManager.cancel(id: alarmID)
+        cancelRegistration(id: alarmID, reason: "deleted-during-start")
         alertReferenceStore.clear(alarmKitID: alarmID)
     }
 

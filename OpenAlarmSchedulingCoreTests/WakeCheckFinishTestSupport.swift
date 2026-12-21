@@ -11,7 +11,8 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     private(set) var requests: [UUID: AlarmSchedulingRequest] = [:]
     private(set) var calls: [Call] = []
     var alerting = Set<UUID>()
-    var failCancelID: UUID?
+    var failCancelIDs = Set<UUID>()
+    var failScheduleID: UUID?
     var failRead = false
     var holdID: UUID?
     var onHold: (() -> Void)?
@@ -28,6 +29,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     func schedule(id: UUID, configuration: AlarmSchedulingRequest) async throws {
         calls.append(.schedule(id))
+        if id == failScheduleID { throw NSError(domain: "FinishTests", code: 43) }
         if id == holdID {
             holdID = nil
             await withCheckedContinuation { continuation in
@@ -54,7 +56,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     func cancel(id: UUID) throws {
         calls.append(.cancel(id))
-        if id == failCancelID { throw NSError(domain: "FinishTests", code: 42) }
+        if failCancelIDs.contains(id) { throw NSError(domain: "FinishTests", code: 42) }
         guard requests.removeValue(forKey: id) != nil else { throw CocoaError(.fileNoSuchFile) }
         alerting.remove(id)
     }

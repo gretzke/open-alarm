@@ -11,6 +11,34 @@ enum IntentDiagnostics {
         return formatter
     }()
 
+    enum AlarmAction: String { case schedule, cancel, delete }
+
+    static func alarm(
+        _ action: AlarmAction,
+        id: UUID,
+        reason: String,
+        at: String? = nil,
+        error: Error? = nil,
+        replaced: Result<Void, Error>? = nil,
+        defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults
+    ) {
+        func result(_ error: Error?) -> String {
+            guard let error = error as NSError? else { return "ok" }
+            return "error(\(error.domain):\(error.code))"
+        }
+
+        var line = "Alarm \(action.rawValue) id=\(id.uuidString) reason=\(reason)"
+        if let at { line += " at=\(at)" }
+        line += " result=\(result(error))"
+        if let replaced {
+            switch replaced {
+            case .success: line += " replaced=ok"
+            case .failure(let error): line += " replaced=\(result(error))"
+            }
+        }
+        log(line, defaults: defaults)
+    }
+
     static func log(_ message: String, defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults) {
         lock.lock()
         defer { lock.unlock() }

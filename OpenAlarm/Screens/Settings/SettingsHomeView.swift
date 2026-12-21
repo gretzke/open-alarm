@@ -317,6 +317,7 @@ private struct DiagnosticsView: View {
         let dateFormatter = ISO8601DateFormatter()
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        let storedAlarms = alarmStore.storedAlarmDiagnostics.joined(separator: "\n")
         let pendingDisarmIDs = alarmStore.pendingDisarmAlarmIDsForDiagnostics
             .map(\.uuidString)
             .sorted()
@@ -347,6 +348,8 @@ private struct DiagnosticsView: View {
             "iOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "",
             "STATE",
+            "Stored alarms:",
+            storedAlarms.isEmpty ? "none" : storedAlarms,
             "Pending disarm alarm IDs: [\(pendingDisarmIDs)]",
             "Backstop slots: \(backstopSlots.isEmpty ? "none" : backstopSlots)",
             "Wake-check sessions:",

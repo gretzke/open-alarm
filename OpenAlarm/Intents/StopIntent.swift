@@ -83,8 +83,12 @@ struct StopIntent: LiveActivityIntent {
             // registration's ID; D-3 torn reads hiding both remain accepted.
             // This is event-driven single-ID cleanup, never an AlarmKit sweep.
             if StopIntentPolicy.shouldCancelUnresolved(alarms: modelAlarms) {
-                try? AlarmManager.shared.cancel(id: id)
-                IntentDiagnostics.log("StopIntent resolved parent=unresolved id=\(id.uuidString) cancel attempted")
+                do {
+                    try AlarmManager.shared.cancel(id: id)
+                    IntentDiagnostics.alarm(.cancel, id: id, reason: "stop-unresolved")
+                } catch {
+                    IntentDiagnostics.alarm(.cancel, id: id, reason: "stop-unresolved", error: error)
+                }
             } else {
                 IntentDiagnostics.log("StopIntent resolved parent=unresolved id=\(id.uuidString) cancel skipped model=empty")
             }
@@ -103,7 +107,7 @@ struct StopIntent: LiveActivityIntent {
             try await continueInForeground(alwaysConfirm: false)
             IntentDiagnostics.log("StopIntent foreground success case=\(caseName)")
         } catch {
-            IntentDiagnostics.log("StopIntent foreground failed case=\(caseName) error=\(error.localizedDescription)")
+            IntentDiagnostics.log("StopIntent foreground failed case=\(caseName) error=\((error as NSError).domain):\((error as NSError).code)")
         }
     }
 
