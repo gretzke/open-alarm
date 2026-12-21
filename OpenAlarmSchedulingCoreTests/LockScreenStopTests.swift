@@ -395,3 +395,55 @@ extension StopWithoutAppTests {
         }
     }
 }
+
+extension StopWithoutAppTests {
+    func testReviewWeeklyAfterSettings() async throws {
+        for needsTasks in [false, true] {
+            tasks = needsTasks
+            visible = false
+            let o = try await prepare(.repeating)
+            try await ring(o)
+            var settings = initialSettings
+            settings.selectRingtone(try XCTUnwrap(RingtoneCatalog.all.first { $0.id != settings.ringtoneID }).id)
+            o.store.updateDefaultSharedSettings(settings)
+            await o.store.settingsRescheduleTask?.value
+            manager.failScheduleID = o.id
+            try await performStopIntent(o.id)
+            XCTAssertNil(manager.requests[o.id])
+            XCTAssertTrue(try XCTUnwrap(persistence.loadUserAlarms().first).changedWhileRunning)
+            let opened = await openChallenge(o.id)
+            XCTAssertTrue(try XCTUnwrap(persistence.loadUserAlarms().first).changedWhileRunning)
+            manager.failScheduleID = nil
+            await opened.completeDisarmChallenge(for: o.id)
+            assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: settings)
+            XCTAssertFalse(try XCTUnwrap(persistence.loadUserAlarms().first).changedWhileRunning)
+        }
+    }
+
+    func testReviewFailedWeeklyWriteRecoversOnOpen() async throws {
+        for protected in [false, true] {
+            tasks = protected
+            visible = false
+            let o = try await prepare(.repeating)
+            try await ring(o, observed: false)
+            var settings = initialSettings
+            settings.selectRingtone(try XCTUnwrap(RingtoneCatalog.all.first { $0.id != settings.ringtoneID }).id)
+            o.store.updateDefaultSharedSettings(settings)
+            await o.store.settingsRescheduleTask?.value
+            manager.failScheduleID = o.id
+            let before = manager.calls.count
+            try await performStopIntent(o.id)
+            manager.failScheduleID = nil
+            let calls = manager.calls.dropFirst(before)
+            XCTAssertEqual(calls.filter { $0 == .schedule(o.id) }.count, 2)
+            XCTAssertLessThan(try XCTUnwrap(calls.firstIndex(of: .cancel(o.id))),
+                              try XCTUnwrap(calls.firstIndex(of: .schedule(o.id))))
+            XCTAssertTrue(try XCTUnwrap(persistence.loadUserAlarms().first).changedWhileRunning)
+            let reopened = await openChallenge(o.id)
+            assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: settings)
+            await reopened.completeDisarmChallenge(for: o.id)
+            assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: settings)
+            XCTAssertEqual(Set(manager.requests.keys), [o.id])
+        }
+    }
+}

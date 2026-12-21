@@ -354,6 +354,17 @@ final class AlarmStore: ObservableObject {
         load()
         await refreshRemoteState()
         loadWakeCheckSessionsFromPersistence()
+        // Stop may have cancelled the old weekly slot and failed both writes.
+        let pending = persistence.loadPendingDisarmAlarmIDs()
+        for alarm in alarms where alarm.isEnabled && alarm.isRepeating && alarm.changedWhileRunning
+            && alarm.activeOverride == nil && wakeCheckSessions[alarm.id] == nil && pending.contains(alarm.id) {
+            guard (try? alarmManager.alarms.contains { $0.id == alarm.id }) == false else { continue }
+            await AlarmIntentLifecycle.restoreRegularRing(
+                parentID: alarm.id, intentID: alarm.id, persistence: persistence,
+                alarmManager: alarmManager, defaults: defaults
+            )
+            load()
+        }
         rebuildRuntimePhases()
         sweepStaleBackstops()
         processPendingWakeCheckConfirmations()
