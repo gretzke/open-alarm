@@ -631,3 +631,63 @@ extension StopWithoutAppTests {
         assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: initialSettings)
     }
 }
+
+extension StopWithoutAppTests {
+    func testRound3BridgeDeleteOldRow() async throws {
+        let o = try await prepare(.modified, age: 300)
+        try await ring(o, observed: false)
+        try await snooze(o, observed: false)
+        var count = 0
+        var swipeRow: UserAlarm?
+        manager.beforeWrite = { [unowned self] id in
+            count += 1
+            if count == 1 { swipeRow = o.store.regularAlarmPresentations.first?.alarm }
+            if count == 3 {
+                manager.beforeWrite = nil
+                o.store.deleteAlarm(try XCTUnwrap(swipeRow))
+            }
+        }
+        try await changeSettings(o)
+        XCTAssertEqual(count, 3)
+        XCTAssertTrue(persistence.loadUserAlarms().isEmpty)
+        XCTAssertTrue(manager.requests.isEmpty, "orphan \(manager.requests.keys)")
+    }
+
+    func testRound3BridgeActions() async throws {
+        enum Action: CaseIterable { case edit, delete, disable, undo, skip, moveNext, unskip }
+        for action in Action.allCases {
+            let o = try await prepare(.modified, age: -3600, overrideKind: action == .unskip ? .skipNext : .modifyNext)
+            let row = try XCTUnwrap(o.store.regularAlarmPresentations.first).alarm
+            var count = 0
+            manager.beforeWrite = { [unowned self] _ in
+                count += 1
+                guard count == 3 else { return }
+                manager.beforeWrite = nil
+                var draft = AlarmDraft(alarm: row)
+                draft.time = .now.addingTimeInterval(7200)
+                switch action {
+                case .edit: try await o.store.updateAlarm(row, with: draft)
+                case .delete: o.store.deleteAlarm(row)
+                case .disable: try await o.store.setAlarmEnabled(row, enabled: false)
+                case .undo: try await o.store.removeNextOccurrenceOverride(row)
+                case .skip: try await o.store.setAlarmEnabled(row, enabled: false, skipNext: true)
+                case .moveNext: try await o.store.updateNextAlarmOccurrence(row, with: draft)
+                case .unskip: try await o.store.setAlarmEnabled(row, enabled: true)
+                }
+            }
+            try await changeSettings(o)
+            XCTAssertEqual(count, 3, "\(action)")
+            let saved = persistence.loadUserAlarms().first
+            switch action {
+            case .skip, .moveNext:
+                let ids = try XCTUnwrap(saved?.activeOverride).bridgeAlarmIDs
+                XCTAssertEqual(ids.count, SchedulingConstants.bridgeWindowSize)
+                XCTAssertEqual(Set(manager.requests.keys), Set(ids), "\(action)")
+            case .edit, .undo, .unskip:
+                XCTAssertEqual(Set(manager.requests.keys), [row.id], "\(action)")
+                XCTAssertEqual(try manager.alarms.first?.schedule, .runtimeSchedule(for: try XCTUnwrap(saved)))
+            case .delete, .disable: XCTAssertTrue(manager.requests.isEmpty, "\(action)")
+            }
+        }
+    }
+}

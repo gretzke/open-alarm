@@ -654,7 +654,9 @@ final class AlarmStore: ObservableObject {
             wakeUpCheckConfirmationPresentation = nil
         }
 
-        // Cancel and remove via state machine effects
+        // A swipe may have captured the row before a settings change replaced its bridges.
+        load()
+        let currentBridges = alarms.first { $0.id == alarm.id }?.activeOverride?.bridgeAlarmIDs ?? []
         let currentPhase = runtimePhases[alarm.id] ?? .idle
         let settings = resolvedSettingsForAlarm(alarm)
         let result = AlarmStateMachine.transition(
@@ -670,7 +672,7 @@ final class AlarmStore: ObservableObject {
         for effect in result.effects {
             switch effect {
             case .cancelAlarmKit(let ids):
-                for id in ids {
+                for id in ids.union(currentBridges) {
                     try? alarmManager.stop(id: id)
                     cancelRegistration(id: id, reason: id == alarm.id ? reason : nil)
                 }
