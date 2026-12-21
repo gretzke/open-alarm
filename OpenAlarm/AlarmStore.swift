@@ -620,7 +620,7 @@ final class AlarmStore: ObservableObject {
 
         // Clean up wake-check session if active
         if let session = wakeCheckSessions[alarm.id] {
-            if let backup = session.separateBackupID { _ = cancelBackstopRegistration(id: backup) }
+            if let backup = session.separateBackupID { _ = cancelAuxiliaryRegistration(id: backup) }
             wakeCheckNotificationService.cancelNotification(id: session.notificationID)
             wakeCheckSessions.removeValue(forKey: alarm.id)
             persistence.saveWakeCheckSessions(wakeCheckSessions)
@@ -1061,7 +1061,7 @@ final class AlarmStore: ObservableObject {
             guard let registrations = try? alarmManager.alarms else { return true }
             return registrations.first { $0.id == alarmID }?.schedule?.isRecurring == true
         }()
-        let armedEdit = alarms.first { $0.id == alarmID }?.armedEditDate != nil
+        let armedEdit = alarms.first { $0.id == alarmID }?.hasArmedEdit == true
         if session.separateBackupID != nil || (!keepWeekly && !armedEdit) {
             try? alarmManager.stop(id: session.backupID)
             cancelRegistration(id: session.backupID, reason: reason)
@@ -1345,7 +1345,7 @@ final class AlarmStore: ObservableObject {
         // mid-cycle (R-7.9 violation). Paired with StopIntent's post-write
         // pending-disarm re-check, one side always sees the other's write.
         if let staleBackstopID = BackstopSlotStore.backstopID(forParent: alarmID, defaults: defaults) {
-            if cancelBackstopRegistration(id: staleBackstopID) {
+            if cancelAuxiliaryRegistration(id: staleBackstopID) {
                 BackstopSlotStore.clear(forParent: alarmID, defaults: defaults)
                 IntentDiagnostics.log("AlarmStore completion revoked late backstop parent=\(alarmID.uuidString) id=\(staleBackstopID.uuidString)", defaults: defaults)
             } else {
@@ -1401,7 +1401,7 @@ final class AlarmStore: ObservableObject {
             notificationID: notificationID,
             ringtoneID: ringtoneID
         )
-        if let backup = previousSession?.separateBackupID { _ = cancelBackstopRegistration(id: backup) }
+        if let backup = previousSession?.separateBackupID { _ = cancelAuxiliaryRegistration(id: backup) }
         if alarm.hasArmedEdit { session.separateBackupID = UUID() }
         wakeCheckSessions[alarmID] = session
         persistence.saveWakeCheckSessions(wakeCheckSessions)
@@ -2207,7 +2207,7 @@ final class AlarmStore: ObservableObject {
         wakeCheckSessions[alarmID]?.cycle == cycle
     }
 
-    private func cancelBackstopRegistration(id: UUID) -> Bool {
+    private func cancelAuxiliaryRegistration(id: UUID) -> Bool {
         // stop() throws for registrations that are not alerting, and cancel()
         // throws for ids already removed — neither throw proves the
         // registration survived. Success is judged by the runtime read; a

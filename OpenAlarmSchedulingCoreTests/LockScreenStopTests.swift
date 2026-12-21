@@ -268,3 +268,29 @@ extension StopWithoutAppTests {
         }
     }
 }
+
+extension StopWithoutAppTests {
+    func testLockedEditedRingArrivesDuringPreviousCheck() async throws {
+        check = true
+        for snoozed in [false, true] {
+            let o = try await stopEdited(.kept, snoozed: false)
+            let store = await openChallenge(o.id)
+            await store.completeDisarmChallenge(for: o.id)
+            let previousBackup = try XCTUnwrap(store.wakeCheckSessions[o.id]?.backupID)
+            XCTAssertNotEqual(previousBackup, o.id)
+            try passArmedDate()
+            visible = false
+            try await ring(o, observed: false)
+            if snoozed {
+                try await snooze(o, observed: false)
+                XCTAssertNil(manager.requests[previousBackup])
+                try await ring(o, observed: false)
+            }
+            try await performStopIntent(o.id)
+            XCTAssertNil(manager.requests[previousBackup])
+            let reopened = try await finishStopped(o)
+            assertOutcome(.off, reopened, o.id)
+            XCTAssertTrue(manager.requests.isEmpty)
+        }
+    }
+}

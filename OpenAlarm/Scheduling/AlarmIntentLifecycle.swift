@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import UserNotifications
+#endif
 
 enum AlarmIntentLifecycle {
     struct ResolvedAlarm {
@@ -148,14 +151,33 @@ enum AlarmIntentLifecycle {
             )?.alarm.id != alarm.id
         }
         if alarm.lifecycleState == .awaitingDisarmChallenge { alarm.lifecycleState = .scheduled }
-        guard remaining != pending else { return }
-        persistence.savePendingDisarmAlarmIDs(remaining)
-        if let slot = BackstopSlotStore.clear(forParent: alarm.id, defaults: defaults) {
-            try? alarmManager.stop(id: slot)
-            try? alarmManager.cancelAndRefreshWidget(id: slot)
+        if remaining != pending {
+            persistence.savePendingDisarmAlarmIDs(remaining)
+            if let slot = BackstopSlotStore.clear(forParent: alarm.id, defaults: defaults) {
+                try? alarmManager.stop(id: slot)
+                try? alarmManager.cancelAndRefreshWidget(id: slot)
+            }
         }
+        if let session = persistence.loadWakeCheckSessions()[alarm.id],
+           (remaining != pending && session.deadlineAt <= .now) || session.precedesEditedRing(alarm, at: .now) {
+            clearEarlierCheck(session, alarm: &alarm, persistence: persistence, alarmManager: alarmManager, defaults: defaults)
+        }
+    }
+
+    @MainActor
+    private static func clearEarlierCheck(
+        _ session: WakeCheckSession, alarm: inout AlarmDefinition, persistence: AlarmPersistence,
+        alarmManager: any AlarmManagerScheduling, defaults: UserDefaults
+    ) {
         var sessions = persistence.loadWakeCheckSessions()
-        guard let session = sessions[alarm.id], session.deadlineAt <= .now else { return }
+        guard sessions[alarm.id] == session else { return }
+        if let backup = session.separateBackupID {
+            cancelForRestore(backup, alarmManager: alarmManager, defaults: defaults)
+        }
+        #if os(iOS)
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [session.notificationID])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [session.notificationID])
+        #endif
         sessions[alarm.id] = nil
         persistence.saveWakeCheckSessions(sessions)
         saveGraceAppliedIDs(loadGraceAppliedIDs(defaults: defaults).subtracting([alarm.id]), defaults: defaults)
@@ -266,6 +288,13 @@ enum AlarmIntentLifecycle {
     }
 }
 
+private extension WakeCheckSession {
+    func precedesEditedRing(_ alarm: AlarmDefinition, at now: Date) -> Bool {
+        guard separateBackupID != nil, let date = alarm.armedEditDate else { return false }
+        return date <= now
+    }
+}
+
 // MARK: - Regular registration after Stop
 
 extension OverrideState {
@@ -335,8 +364,12 @@ extension AlarmIntentLifecycle {
                 if reference?.isPendingSnooze(at: now) == true { pendingSnooze = true }
                 bridgeDates[id] = reference?.expectedFireDate
             }
-            let session = persistence.loadWakeCheckSessions()[parentID]
-            if let session, let backup = session.separateBackupID, session.deadlineAt <= now {
+            var session = persistence.loadWakeCheckSessions()[parentID]
+            // The edited ring can arrive before the preceding check deadline.
+            if let previous = session, previous.precedesEditedRing(alarm, at: now) {
+                clearEarlierCheck(previous, alarm: &alarm, persistence: persistence, alarmManager: alarmManager, defaults: defaults)
+                session = nil
+            } else if let session, let backup = session.separateBackupID, session.deadlineAt <= now {
                 cancelForRestore(backup, alarmManager: alarmManager, defaults: defaults)
             }
             let decision = restoreDecision(
