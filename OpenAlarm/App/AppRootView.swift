@@ -8,7 +8,7 @@ struct AppRootView: View {
     @StateObject private var alarmStore = AlarmStore()
     @ObservedObject private var inbox = AppRouteInbox.shared
     @State private var destination: AppRoutePolicy.Destination?
-    @State private var appOpenTask: Task<Void, Never>?
+    @State private var appOpenTask: (id: UUID, task: Task<Void, Never>)?
     @State private var showWakeCheckPermissionDeniedPrompt = false
     @State private var bedsideNapID: UUID?
     @State private var bedsideDisplaySession = BedsideDisplaySession()
@@ -61,11 +61,8 @@ struct AppRootView: View {
             }
             completeRestoredSettingsOnboardingIfNeeded()
             onboardingEngine.handleAppOpened()
-            // The store only presents pending tasks and checks in a foreground scene.
-            if scenePhase == .active {
-                refreshOnOpen()
-                takeRouteIfActive()
-            }
+            refreshOnOpen()
+            takeRouteIfActive()
         }
         .onChange(of: alarmStore.restoredAlarmSettingsFromICloud) { _, restored in
             guard restored else {
@@ -182,15 +179,16 @@ struct AppRootView: View {
 
     @discardableResult
     private func refreshOnOpen() -> Task<Void, Never> {
-        if let appOpenTask { return appOpenTask }
+        // A background refresh cannot present pending tasks or checks on activation.
+        let share = scenePhase == .active
+        if share, let appOpenTask { return appOpenTask.task }
+        let id = UUID()
         let refresh = Task {
             await alarmStore.handleAppOpened()
-            if !UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }) {
-                appOpenTask = nil
-            }
             await evaluateWakeCheckPermissionGuard()
+            if appOpenTask?.id == id { appOpenTask = nil }
         }
-        appOpenTask = refresh
+        if share { appOpenTask = (id, refresh) }
         return refresh
     }
 
