@@ -380,10 +380,21 @@ final class AlarmStore: ObservableObject {
             load()
             guard let index = alarms.firstIndex(where: { $0.id == id }) else { continue }
             let alarm = alarms[index]
-            guard alarm.isEnabled, alarm.isRepeating, !alarm.isNap, !alarm.isTryOut, !alarm.isPaused,
-                  alarm.activeOverride == nil, persistence.loadWakeCheckSessions()[id] == nil,
+            guard !alarm.isFullyDisabled, alarm.isRepeating, !alarm.isNap, !alarm.isTryOut, !alarm.isPaused,
+                  persistence.loadWakeCheckSessions()[id] == nil,
                   alertReferenceStore.reference(alarmKitID: id)?.isPendingSnooze(at: .now) != true,
                   let entries = try? alarmManager.alarms else { continue }
+            if let override = alarm.activeOverride {
+                if entries.contains(where: { $0.id == id && $0.state == .scheduled && $0.schedule?.isRecurring == true }),
+                   entries.contains(where: {
+                       guard override.bridgeAlarmIDs.contains($0.id), $0.state == .scheduled,
+                             case .fixed(let date) = $0.schedule else { return false }
+                       return date > environment.now()
+                   }), !isRunning(alarm, registrations: entries) {
+                    cancelRegistration(id: id, reason: "open-override")
+                }
+                continue
+            }
             let missing = !entries.contains { $0.id == id }
             if persistence.loadPendingDisarmAlarmIDs().contains(id) {
                 guard missing else { continue }
@@ -655,15 +666,20 @@ final class AlarmStore: ObservableObject {
 
         if !running {
             await process(event: .overrideActivated(bridgeAlarmIDs: Set(bridgeIDs)), for: alarm.id)
-        } else if let parent = try? alarmManager.alarms.first(where: { $0.id == alarm.id }),
-                  parent.state == .scheduled, parent.schedule?.isRecurring == true,
-                  !AlarmRunningState.isFiring(
-                    parent, reference: alertReferenceStore.reference(alarmKitID: parent.id),
-                    pending: persistence.loadPendingDisarmAlarmIDs(), now: environment.now()
-                  ) {
+        }
+        // Widget actions recheck ownership and retry after scheduling the bridges.
+        if widgetSkip == nil, let parent = try? alarmManager.alarms.first(where: { $0.id == alarm.id }),
+           parent.state == .scheduled, parent.schedule?.isRecurring == true,
+           !AlarmRunningState.isFiring(
+               parent, reference: alertReferenceStore.reference(alarmKitID: parent.id),
+               pending: persistence.loadPendingDisarmAlarmIDs(), now: environment.now()
+           ) {
             // Stop can leave a weekly registration for the next ring while tasks are open.
-            try? alarmManager.stop(id: alarm.id)
-            cancelRegistration(id: alarm.id, reason: "override-after-stop")
+            if running { try? alarmManager.stop(id: alarm.id) }
+            let result = cancelRegistration(id: alarm.id, reason: running ? "override-after-stop" : "override-retry")
+            if running, case .failure = result {
+                cancelRegistration(id: alarm.id, reason: "override-retry")
+            }
         }
 
         await scheduleBridges(bridgeIDs, dates: result.bridgeDates, parentID: alarm.id)

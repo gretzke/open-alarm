@@ -67,6 +67,27 @@ final class RungTodayTests: ActiveOccurrenceTestCase {
         try assertNext(o, days: 1, weekly: false)
     }
 
+    func testOneCancelOnEdit() async throws {
+        let o = try await completed()
+        manager.failOnce.insert(o.id)
+        try await edit(o)
+        try assertNext(o, days: 1, weekly: false)
+    }
+
+    func testOpenRepairsWeeklyParentOnlyWithFutureBridge() async throws {
+        for hasBridges in [false, true] {
+            let o = try await today()
+            manager.failCancelIDs.insert(o.id)
+            manager.failAllSchedules = !hasBridges
+            try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: true)
+            XCTAssertNotNil(manager.requests[o.id])
+            manager.failCancelIDs.remove(o.id)
+            manager.failAllSchedules = false
+            await o.store.handleAppOpened()
+            XCTAssertEqual(manager.requests[o.id] == nil, hasBridges)
+        }
+    }
+
     func testCaseCUnrungPast() async throws {
         let o = try await today()
         try await edit(o, minutes: -10)
