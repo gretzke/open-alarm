@@ -9,6 +9,19 @@ struct AlarmRunningState {
     private(set) var reasons: Set<Reason> = []
     private(set) var retainedBridges: [UUID] = []
 
+    func defersOff(settings: SharedAlarmSettings, persistence: AlarmPersistence) -> Bool {
+        !reasons.isEmpty && (reasons.contains(.wakeCheck) || settings.wakeUpCheckEnabled
+            || !persistence.effectiveTasks(from: settings).isEmpty)
+    }
+
+    func rowState(settings: SharedAlarmSettings) -> WidgetSnapshot.Row.State? {
+        if reasons.contains(.ringing) { return .ringing }
+        if reasons.contains(.tasks) { return settings.tasksEnabled && !settings.tasks.isEmpty ? .tasks : .stopped }
+        if reasons.contains(.wakeCheck) { return .wakeCheck }
+        if reasons.contains(.snoozed) { return .snoozed }
+        return reasons.isEmpty ? nil : .ringing
+    }
+
     init(
         alarm: UserAlarm, registrations: [ScheduledAlarm]?, references: [UUID: AlertReference],
         pendingParents: Set<UUID>, session: WakeCheckSession?, now: Date,

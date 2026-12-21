@@ -188,6 +188,7 @@ struct AlarmHomeView: View {
                     let alarm = presentation.alarm
                     AlarmRowView(
                         alarm: alarm,
+                        pendingOffState: alarmStore.pendingOffStates[alarm.id],
                         now: now,
                         isInteractive: presentation.isInteractive,
                         disableChoicePopoverPresented: presentation.isInteractive && pendingDisableConfirmationAlarm?.id == alarm.id,

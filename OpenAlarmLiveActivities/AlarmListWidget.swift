@@ -127,20 +127,6 @@ private struct AlarmListView: View {
 }
 
 private extension WidgetSnapshot.Row.State {
-    var label: String {
-        switch self {
-        case .on: String(localized: "widget_on")
-        case .off: String(localized: "widget_off")
-        case .skipped: String(localized: "widget_skipped")
-        case .ringing: String(localized: "widget_ringing")
-        case .snoozed: String(localized: "widget_snoozed")
-        case .tasks: String(localized: "widget_tasks")
-        case .stopped: String(localized: "widget_stopped")
-        case .wakeCheck: String(localized: "widget_wake")
-        case .mismatch: String(localized: "widget_mismatch")
-        }
-    }
-
     var symbol: String {
         switch self {
         case .ringing: "bell.and.waves.left.and.right.fill"

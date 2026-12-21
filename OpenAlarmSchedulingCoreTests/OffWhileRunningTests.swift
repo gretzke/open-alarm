@@ -80,9 +80,10 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
     }
 
     private func turnOff(_ o: Occurrence, _ phase: Phase) async throws {
-        let current = try XCTUnwrap(o.store.alarms.first)
+        let current = try XCTUnwrap(persistence.loadUserAlarms().first)
         let state = try XCTUnwrap(snapshot().rows.first?.state)
         XCTAssertTrue(state.running)
+        XCTAssertNil(o.store.pendingOffStates[current.id])
         try await protect(o, phase) { try await o.store.setAlarmEnabled(current, enabled: false) }
         let off = try XCTUnwrap(o.store.alarms.first)
         XCTAssertFalse(off.isEnabled)
@@ -92,6 +93,7 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
         XCTAssertEqual(persistence.loadUserAlarms(), [off])
         let row = try XCTUnwrap(snapshot().rows.first)
         XCTAssertEqual(row.state, state)
+        XCTAssertEqual(o.store.pendingOffStates[current.id], state)
         XCTAssertFalse(AlarmWidgetTarget.allCases.contains(where: row.allows))
         XCTAssertNil(BridgeDateCalculator.nextRunDate(for: off, after: .now))
         if phase != .snooze { XCTAssertTrue(try snapshot().rings.isEmpty) }
@@ -134,6 +136,7 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
         XCTAssertTrue(persistence.loadWakeCheckSessions().isEmpty)
         XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().isEmpty)
         XCTAssertNil(store.disarmPresentation)
+        XCTAssertNil(store.pendingOffStates[id])
         XCTAssertEqual(persistence.loadUserAlarms(), store.alarms)
     }
 
@@ -145,6 +148,7 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
                 let calls = manager.calls
                 let reopened = launchStore()
                 await reopened.handleAppOpened()
+                XCTAssertEqual(reopened.pendingOffStates[o.alarm.id], try snapshot().rows.first?.state)
                 XCTAssertTrue(reopened.isRunning(try XCTUnwrap(reopened.alarms.first)))
                 try await changeSettings(.init(kind: kind, alarm: o.alarm, store: reopened))
                 var settings = reopened.defaultSharedSettings

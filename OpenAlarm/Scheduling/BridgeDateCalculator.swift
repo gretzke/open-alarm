@@ -133,6 +133,7 @@ enum BridgeDateCalculator {
     }
 
     static func nextRunDate(for alarm: UserAlarm, after now: Date, calendar: Calendar = .autoupdatingCurrent) -> Date? {
+        guard !alarm.isFullyDisabled else { return nil }
         if let modified = alarm.nextTriggerOverrideDate, modified > now { return modified }
         return nextOccurrences(
             count: 1, hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,

@@ -22,6 +22,20 @@ extension WidgetSnapshot {
         enum State: String, Codable, Sendable {
             case on, off, skipped, mismatch, ringing, snoozed, tasks, stopped, wakeCheck
 
+            var label: String {
+                switch self {
+                case .on: String(localized: "widget_on")
+                case .off: String(localized: "widget_off")
+                case .skipped: String(localized: "widget_skipped")
+                case .ringing: String(localized: "widget_ringing")
+                case .snoozed: String(localized: "widget_snoozed")
+                case .tasks: String(localized: "widget_tasks")
+                case .stopped: String(localized: "widget_stopped")
+                case .wakeCheck: String(localized: "widget_wake")
+                case .mismatch: String(localized: "widget_mismatch")
+                }
+            }
+
             var running: Bool {
                 switch self {
                 case .on, .off, .skipped, .mismatch: false
@@ -147,18 +161,13 @@ struct AlarmWidgetEvidence {
             let running = AlarmRunningState(
                 alarm: alarm, registrations: registrations, references: marks, pendingParents: Set(parents),
                 session: session, now: now, additionalIDs: extra, pendingIDs: pending, calendar: calendar
-            ).reasons
-            if running.contains(.ringing) { return .ringing }
-            if running.contains(.tasks) {
-                let effective = alarm.resolvedSharedSettings(defaults: settings)
-                return effective.tasksEnabled && !effective.tasks.isEmpty ? .tasks : .stopped
+            )
+            if let state = running.rowState(settings: alarm.resolvedSharedSettings(defaults: settings)) {
+                return state
             }
-            if running.contains(.wakeCheck) { return .wakeCheck }
-            if running.contains(.snoozed) { return .snoozed }
-            if !running.isEmpty { return .ringing }
 
             let skipped = alarm.isSkippingNext
-            if !alarm.isEnabled && !skipped { return owned.isEmpty ? .off : .mismatch }
+            if alarm.isFullyDisabled { return owned.isEmpty ? .off : .mismatch }
             guard let override else {
                 guard owned.count == 1, let canonical = owned.first, canonical.id == alarm.id,
                       canonical.state == .scheduled, matches(canonical.schedule, .runtimeSchedule(for: alarm))

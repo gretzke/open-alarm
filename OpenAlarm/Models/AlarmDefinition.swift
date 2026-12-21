@@ -283,7 +283,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
     }
 
     var isFullyDisabled: Bool {
-        !isEnabled && activeOverride == nil
+        !isEnabled && !isSkippingNext
     }
 
     // MARK: - Remaining Seconds

@@ -419,11 +419,13 @@ extension AlarmIntentLifecycle {
         pendingSnooze: Bool = false
     ) -> RestoreDecision {
         guard let alarm, !pendingSnooze, pending.contains(intentID) || pending.contains(alarm.id),
-              !alarm.isNap, alarm.isRepeating || alarm.changedWhileRunning,
-              alarm.isEnabled || alarm.isSkippingNext else { return .leave }
+              !alarm.isNap, alarm.isRepeating || alarm.changedWhileRunning else { return .leave }
         if let session, session.deadlineAt > now { return .leave }
 
         let schedule = registrations?.first { $0.id == alarm.id }?.schedule
+        if alarm.isFullyDisabled {
+            return schedule?.isRecurring == true || (alarm.isRepeating && registrations == nil) ? .cancelWeekly : .leave
+        }
         if case .fixed(let date) = schedule, date > now { return .leave }
         // A full edit or undo retains the firing bridge only for intent resolution.
         if alarm.changedWhileRunning {
@@ -448,7 +450,7 @@ extension AlarmIntentLifecycle {
     @MainActor
     static func restoreRegularRing(
         parentID: UUID, intentID: UUID, persistence: AlarmPersistence,
-        alarmManager: any AlarmManagerScheduling, defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults
+        alarmManager: any AlarmManagerScheduling, defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults, resuming: Bool = false
     ) async {
         let references = AlertReferenceStore(defaults: defaults)
         for attempt in 0..<2 {
@@ -470,6 +472,16 @@ extension AlarmIntentLifecycle {
                     bridgeDates[id] = reference?.expectedFireDate
                 }
                 var session = persistence.loadWakeCheckSessions()[parentID]
+                // On can reclaim an empty parent slot before Stop. A ringing bridge,
+                // its snooze and a separate check backup still own their own IDs.
+                if resuming {
+                    guard !alarm.isFullyDisabled, alarm.changedWhileRunning, alarm.armedEditDate == nil,
+                          let registrations, !registrations.contains(where: { $0.id == parentID }),
+                          session?.backupID != parentID else { return }
+                    decision = .register
+                    updated = alarm
+                    return
+                }
                 // The edited ring can arrive before the preceding check deadline.
                 if let previous = session, previous.precedesEditedRing(alarm, at: now) {
                     clearEarlierCheck(previous, alarm: &alarm, persistence: persistence, alarmManager: alarmManager, defaults: defaults)
@@ -549,17 +561,17 @@ extension AlarmIntentLifecycle {
                 let current = alarms[index]
                 enabled = current.isEnabled
                 let stillPending = persistence.loadPendingDisarmAlarmIDs()
-                let deadline = persistence.loadWakeCheckSessions()[parentID]?.deadlineAt
+                let session = persistence.loadWakeCheckSessions()[parentID]
                 let reloaded = registration(current, persistence.loadDefaultSharedSettings())
                 guard reloaded.matchesParentRegistration(request),
-                      stillPending.contains(intentID) || stillPending.contains(parentID),
-                      (deadline ?? .distantPast) <= .now else {
+                      resuming || stillPending.contains(intentID) || stillPending.contains(parentID),
+                      (resuming && session?.backupID != parentID) || (session?.deadlineAt ?? .distantPast) <= .now else {
                     needsRepair = true
                     return
                 }
                 if current.changedWhileRunning {
                     if current.isRepeating {
-                        alarms[index].changedWhileRunning = false
+                        if !resuming { alarms[index].changedWhileRunning = false }
                     } else {
                         alarms[index].armedEditDate = current.nextOneTimeDate(after: now)
                     }

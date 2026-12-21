@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AlarmRowView: View {
     let alarm: UserAlarm
+    let pendingOffState: WidgetSnapshot.Row.State?
     let now: Date
     let isInteractive: Bool
     let disableChoicePopoverPresented: Bool
@@ -254,9 +255,13 @@ struct AlarmRowView: View {
 
     @ViewBuilder
     private var statusStrip: some View {
-        if isSkippingNextDisplayActive || nextRunText != nil || hasRepeatingDays {
+        if pendingOffState != nil || isSkippingNextDisplayActive || nextRunText != nil || hasRepeatingDays {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                if isSkippingNextDisplayActive {
+                if let pendingOffState {
+                    Text(pendingOffState.label)
+                        .font(OAType.meta)
+                        .foregroundStyle(OAColor.textSecondary)
+                } else if isSkippingNextDisplayActive {
                     Text(L10n.alarmRowSkippingNextStatus)
                         .font(OAType.meta)
                         .foregroundStyle(OAColor.textSecondary)

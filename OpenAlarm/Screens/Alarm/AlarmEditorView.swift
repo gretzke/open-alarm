@@ -377,7 +377,7 @@ struct AlarmEditorView: View {
         }
 
         if let existing = route.existingAlarm, let baselineDraft, draft == baselineDraft {
-            guard existing.activeOverride?.kind == .modifyNext else {
+            guard !existing.isFullyDisabled, existing.activeOverride?.kind == .modifyNext else {
                 dismiss()
                 return
             }
