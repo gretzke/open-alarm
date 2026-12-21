@@ -913,6 +913,7 @@ final class AlarmStore: ObservableObject {
         // Cancel all active wake-check sessions, then restore normal lifecycle
         // reconstruction and canonical scheduling for the affected alarms.
         let sessions = wakeCheckSessions
+        var alarmIDsToFinish: [UUID] = []
         var alarmIDsToRearm: [UUID] = []
         for (alarmID, session) in sessions {
             wakeCheckNotificationService.cancelNotification(id: session.notificationID)
@@ -920,6 +921,26 @@ final class AlarmStore: ObservableObject {
             try? alarmManager.cancel(id: alarmID)
 
             guard let index = alarms.firstIndex(where: { $0.id == alarmID }) else { continue }
+            let alarm = alarms[index]
+            if alarm.isEnabled, !alarm.isRepeating, alarm.activeOverride == nil, !session.modifiedDuringSession {
+                if !hasDisarmInProgress(for: alarm) {
+                    alarmIDsToFinish.append(alarmID)
+                } else if alarm.lifecycleState == .awaitingDisarmChallenge {
+                    let id: UUID
+                    if case .awaitingDisarmChallenge(let activeID) = runtimePhases[alarmID] {
+                        id = activeID
+                    } else {
+                        id = pendingDisarmAlarmKitID(for: alarm, pendingIDs: persistence.loadPendingDisarmAlarmIDs())
+                    }
+                    runtimePhases[alarmID] = .awaitingDisarmChallenge(alarmKitID: id)
+                } else {
+                    // The pending stop will start the challenge when the app opens.
+                    alarms[index].lifecycleState = .scheduled
+                    runtimePhases[alarmID] = .idle
+                }
+                changed = true
+                continue
+            }
             alarms[index].lifecycleState = .scheduled
             if alarms[index].isEnabled, alarms[index].activeOverride == nil {
                 runtimePhases[alarmID] = .idle
@@ -940,6 +961,12 @@ final class AlarmStore: ObservableObject {
 
         if changed {
             saveAlarms()
+        }
+
+        // Finish before the first schedule can suspend and let the settings task run.
+        for alarmID in alarmIDsToFinish {
+            runtimePhases[alarmID] = .awaitingWakeCheck
+            await process(event: .wakeCheckConfirmed(modifiedDuringSession: false), for: alarmID)
         }
 
         // Re-arm before returning so a suspension right after this call cannot
@@ -1439,7 +1466,8 @@ final class AlarmStore: ObservableObject {
                 )
             }
         } else if !hasWakeCheckSession {
-            // Normal reschedule (existing path)
+            guard alarm.isRepeating || !hasDisarmInProgress(for: alarm) else { return }
+
             try? alarmManager.stop(id: alarm.id)
             try? alarmManager.cancel(id: alarm.id)
 
@@ -1753,6 +1781,12 @@ final class AlarmStore: ObservableObject {
             return (alarms[index], index)
         }
         return nil
+    }
+
+    private func hasDisarmInProgress(for alarm: AlarmDefinition) -> Bool {
+        if alarm.lifecycleState == .awaitingDisarmChallenge || disarmPresentation?.id == alarm.id { return true }
+        if case .awaitingDisarmChallenge = runtimePhases[alarm.id] { return true }
+        return persistence.loadPendingDisarmAlarmIDs().contains { resolveParentAlarm(for: $0)?.alarm.id == alarm.id }
     }
 
     private func pendingDisarmAlarmKitID(for alarm: AlarmDefinition, pendingIDs: Set<UUID>) -> UUID {
