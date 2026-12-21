@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		02529DC9C50598BED02C197A /* ringtone_dawn_deliberatethought.caf in Resources */ = {isa = PBXBuildFile; fileRef = 34534E3D08E0711249C61248 /* ringtone_dawn_deliberatethought.caf */; };
 		0307D6667335FD1E43043C32 /* AlarmStateMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D063C3267CB009AC3D00E6D2 /* AlarmStateMachine.swift */; };
+		042370A8072A9748E25B28AD /* AlarmWidgetActionIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 053C06B893F6F2F44E5D406D /* AlarmWidgetActionIntent.swift */; };
 		0661D2BC0EEF16771BA13F05 /* ringtone_dawn_deliberatethought_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = EFE0FE93EE69CDC902F19F54 /* ringtone_dawn_deliberatethought_full.m4a */; };
 		071ACA76C3342060EC83CC10 /* DawnTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79B6CE9DEB0B98BEACCA5515 /* DawnTheme.swift */; };
 		076CBDEA7A2694B2FB1FB09D /* PinnedActionsScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F5180853570F0597E4EB97B /* PinnedActionsScrollView.swift */; };
@@ -57,6 +58,7 @@
 		409F11BA8BA61ED78DFF9812 /* ringtone_nature_rooster_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = E55FA0C55C164FE917B01D27 /* ringtone_nature_rooster_full.m4a */; };
 		40FC7F4295F6FF44F3F72965 /* AlarmRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31159CD06DFA85A7F28AB7E /* AlarmRowView.swift */; };
 		427A105D713E7FEEB1F24E0B /* AlarmPersistenceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A5DA3C14440E7AD45FD911 /* AlarmPersistenceStore.swift */; };
+		436CB54F854975D4B8957FA1 /* AlarmWidgetActionIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 053C06B893F6F2F44E5D406D /* AlarmWidgetActionIntent.swift */; };
 		43DC4B2DEEECA13F590C115A /* ringtone_nature_morningbirds.caf in Resources */ = {isa = PBXBuildFile; fileRef = 29732BD9C653AC401F951480 /* ringtone_nature_morningbirds.caf */; };
 		4495811125A68D5301DA360D /* ringtone_dawn_morning_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 126DC4FBFC9FF5BB21D7CD49 /* ringtone_dawn_morning_full.m4a */; };
 		46736EE4086E768FF315F0C2 /* AlarmSoundLiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08A54FDEF2083496C9F923CD /* AlarmSoundLiveActivityManager.swift */; };
@@ -227,6 +229,7 @@
 		E1DD799DB67168921D91E2DB /* ringtone_energetic_clouddancer.caf in Resources */ = {isa = PBXBuildFile; fileRef = 80BB4F971C6190B9BF30EF02 /* ringtone_energetic_clouddancer.caf */; };
 		E26E1CA3942BDA976ADC5DC2 /* NextAlarmWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0C7AFDC981EE707AA6EF69 /* NextAlarmWidget.swift */; };
 		E299EFF54A513CF9B09B5142 /* ringtone_classic_bedsideclock.caf in Resources */ = {isa = PBXBuildFile; fileRef = 4FC2F16B5F5A09820714276E /* ringtone_classic_bedsideclock.caf */; };
+		E3C56D7B99DE8355845C9902 /* AlarmListWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAE0F3033B03FDD21B3BBFF2 /* AlarmListWidget.swift */; };
 		E42E4BAF0162FC5EBBEC789E /* BedsideDisplaySession+UIKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62414D7ED136F3D08E57DE51 /* BedsideDisplaySession+UIKit.swift */; };
 		E45E94D5E4298D02B5DB315B /* ringtone_nature_foreststream_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 253BBA6A45878A85C2E60A33 /* ringtone_nature_foreststream_full.m4a */; };
 		E4F43EFDCFA8515D85D466A0 /* AlarmSettingsCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D34BA5EB8874EFC8335CB2CF /* AlarmSettingsCore.swift */; };
@@ -284,6 +287,7 @@
 		04BD1E4800B533745C7EB218 /* ringtone_dawn_wisdominthesun.caf */ = {isa = PBXFileReference; path = ringtone_dawn_wisdominthesun.caf; sourceTree = "<group>"; };
 		04CDD1DFD04ACB7DF2F22EDD /* ringtone_dawn_lightthought.caf */ = {isa = PBXFileReference; path = ringtone_dawn_lightthought.caf; sourceTree = "<group>"; };
 		053B03829D0840DD3595F583 /* RingtonePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RingtonePickerView.swift; sourceTree = "<group>"; };
+		053C06B893F6F2F44E5D406D /* AlarmWidgetActionIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlarmWidgetActionIntent.swift; sourceTree = "<group>"; };
 		06BC83B6A14B6BBE1B83F182 /* ICloudKeyValueStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudKeyValueStore.swift; sourceTree = "<group>"; };
 		07291350CDE6FB5A563F6EB0 /* NapBannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NapBannerView.swift; sourceTree = "<group>"; };
 		08633EC56E1799D43A24AE9A /* TaskModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskModels.swift; sourceTree = "<group>"; };
@@ -458,6 +462,7 @@
 		F68BF27EA97B5D8C42193398 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		F6A5DA3C14440E7AD45FD911 /* AlarmPersistenceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlarmPersistenceStore.swift; sourceTree = "<group>"; };
 		F96F41FC3F5238CCFA070204 /* SnoozeIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnoozeIntent.swift; sourceTree = "<group>"; };
+		FAE0F3033B03FDD21B3BBFF2 /* AlarmListWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlarmListWidget.swift; sourceTree = "<group>"; };
 		FAF93CD79171D26C708C1FB6 /* AlarmSettingsBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlarmSettingsBackup.swift; sourceTree = "<group>"; };
 		FB134A601F559144442AC663 /* PermissionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionModels.swift; sourceTree = "<group>"; };
 		FBEBADE083B2A5AEB4973E85 /* ringtone_energetic_ravingenergy.caf */ = {isa = PBXFileReference; path = ringtone_energetic_ravingenergy.caf; sourceTree = "<group>"; };
@@ -610,6 +615,7 @@
 		3BA0C124FC63306AE09DBE2A /* OpenAlarmLiveActivities */ = {
 			isa = PBXGroup;
 			children = (
+				FAE0F3033B03FDD21B3BBFF2 /* AlarmListWidget.swift */,
 				341FC3BCCDBBEF7993E126AF /* AlarmSoundLiveActivityWidget.swift */,
 				5693B78662FF6A36023A0EAA /* Info.plist */,
 				DAD33FEE543D66DEBCB7E592 /* NapCountdownLiveActivityWidget.swift */,
@@ -633,6 +639,7 @@
 		4EB3A733E42E73811C5BEFF6 /* Intents */ = {
 			isa = PBXGroup;
 			children = (
+				053C06B893F6F2F44E5D406D /* AlarmWidgetActionIntent.swift */,
 				C9F24A86427E96596EA65FC0 /* NapLiveActivityIntents.swift */,
 				222FEF414DB0672BE142A3CC /* OpenAppRouteIntent.swift */,
 				F96F41FC3F5238CCFA070204 /* SnoozeIntent.swift */,
@@ -1088,6 +1095,7 @@
 				93E64B3D6C2076F1039E1AC7 /* AlarmIntentLifecycle.swift in Sources */,
 				FA3D3F27552F6DAC776C7DE4 /* AlarmKitScheduler.swift in Sources */,
 				19CA54FECB27B02A007B6CAF /* AlarmListTimeline.swift in Sources */,
+				E3C56D7B99DE8355845C9902 /* AlarmListWidget.swift in Sources */,
 				22CC75FE635B87512828CA78 /* AlarmModels.swift in Sources */,
 				427A105D713E7FEEB1F24E0B /* AlarmPersistenceStore.swift in Sources */,
 				C4B5070C233066262350D78C /* AlarmRunningState.swift in Sources */,
@@ -1096,6 +1104,7 @@
 				0C4CED3E4A7B7512DDD26FDF /* AlarmSettingsCore.swift in Sources */,
 				C66E7E158C86C510683DEAB7 /* AlarmSoundLiveActivityAttributes.swift in Sources */,
 				54F0370917883AEC84424F0F /* AlarmSoundLiveActivityWidget.swift in Sources */,
+				042370A8072A9748E25B28AD /* AlarmWidgetActionIntent.swift in Sources */,
 				89F57FA6918A8AC257B60352 /* AlarmWidgetRow.swift in Sources */,
 				B7A9F2F3F00781062F4DDBBC /* AlertReferenceStore.swift in Sources */,
 				CCBF4BEA484F37E743B3C135 /* AppRoute.swift in Sources */,
@@ -1153,6 +1162,7 @@
 				72DE36C41FE0022E7C0E0D7D /* AlarmStore+iOS.swift in Sources */,
 				75F6F1776DF5731E152893A0 /* AlarmStore.swift in Sources */,
 				D6FBEA6EE9CC6CDEDABF8BA5 /* AlarmStoreEnvironment.swift in Sources */,
+				436CB54F854975D4B8957FA1 /* AlarmWidgetActionIntent.swift in Sources */,
 				D323F349A944FF528392E409 /* AlarmWidgetRow.swift in Sources */,
 				0CC35926881B075580A7F6C3 /* AlertReferenceStore.swift in Sources */,
 				CEEB02817569AB0C4EDD35C2 /* AppRootView.swift in Sources */,

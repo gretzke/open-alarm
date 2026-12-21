@@ -16,7 +16,7 @@ struct NextAlarmWidget: Widget {
     }
 }
 
-private struct WidgetBackground: View {
+struct WidgetBackground: View {
     @Environment(\.colorScheme) var scheme
     @Environment(\.widgetRenderingMode) var mode
 

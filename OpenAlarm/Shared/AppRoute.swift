@@ -1,16 +1,30 @@
 import Combine
 import Foundation
 
-enum AppRoute: String, Sendable {
-    case alarms = "openalarm://alarms"
-    case newAlarm = "openalarm://alarm/new"
-    case newNap = "openalarm://nap/new"
+enum AppRoute: Equatable, Sendable {
+    case alarms, newAlarm, newNap, editAlarm(UUID)
 
     init?(url: URL) {
-        self.init(rawValue: url.absoluteString)
+        switch url.absoluteString {
+        case "openalarm://alarms": self = .alarms
+        case "openalarm://alarm/new": self = .newAlarm
+        case "openalarm://nap/new": self = .newNap
+        default:
+            let prefix = "openalarm://alarm/edit?id="
+            guard url.absoluteString.hasPrefix(prefix),
+                  let id = UUID(uuidString: String(url.absoluteString.dropFirst(prefix.count))) else { return nil }
+            self = .editAlarm(id)
+        }
     }
 
-    var url: URL { URL(string: rawValue)! }
+    var url: URL {
+        switch self {
+        case .alarms: URL(string: "openalarm://alarms")!
+        case .newAlarm: URL(string: "openalarm://alarm/new")!
+        case .newNap: URL(string: "openalarm://nap/new")!
+        case .editAlarm(let id): URL(string: "openalarm://alarm/edit?id=\(id.uuidString)")!
+        }
+    }
 }
 
 @MainActor

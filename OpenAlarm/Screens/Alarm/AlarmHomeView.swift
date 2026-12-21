@@ -49,6 +49,8 @@ struct AlarmHomeView: View {
                   !alarmStore.isWakeFlowActive(now: .now) else { return }
             switch target {
             case .alarmEditor: presentEditor(.create)
+            case .editAlarm(let id):
+                if let alarm = AlarmEditorRoute.editableAlarm(id: id, store: alarmStore) { presentEditor(.edit(alarm)) }
             case .napEditor:
                 if !alarmStore.isNapInUse(now: .now) { isPresentingNapEditor = true }
             case .alarmTab: break

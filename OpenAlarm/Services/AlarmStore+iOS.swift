@@ -3,6 +3,8 @@ import Foundation
 import UIKit
 
 extension AlarmStore {
+    static let shared = AlarmStore()
+
     convenience init() {
         self.init(
             alarmManager: AlarmKitScheduler(),

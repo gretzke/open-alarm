@@ -323,3 +323,25 @@
 "widget_no_alarm" = "Kein Alarm";
 "widget_unavailable" = "Alarmdaten nicht verfügbar";
 "widget_sample_name" = "Frühschicht";
+
+"widget_alarm_list" = "Wecker";
+"widget_action" = "Aktion";
+"widget_occurrence" = "Nächste Weckzeit";
+"widget_revision" = "Version";
+"widget_daily" = "Täglich";
+"widget_weekdays" = "Mo–Fr";
+"widget_once" = "Einmal";
+"widget_skipped" = "Übersprungen";
+"widget_ringing" = "Klingelt";
+"widget_snoozed" = "Schlummert";
+"widget_tasks" = "Aufgaben offen";
+"widget_wake" = "Aufwach-Check";
+"widget_stopped" = "In App beenden";
+"widget_mismatch" = "In App prüfen";
+"widget_more" = "%lld weitere Wecker anzeigen";
+"widget_one_more" = "Einen weiteren Wecker anzeigen";
+"widget_skip" = "%@ überspringen";
+"widget_undo" = "Überspringen für %@ rückgängig machen";
+"widget_alarm_time" = "Wecker um %@";
+"widget_on" = "Ein";
+"widget_off" = "Aus";

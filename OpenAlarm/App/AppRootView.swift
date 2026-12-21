@@ -5,7 +5,7 @@ struct AppRootView: View {
     // The engine's default alarms provider reads the persisted blob, so it
     // stays current with intent-driven writes without a store reference.
     @StateObject private var onboardingEngine = OnboardingEngine(alarmPersistence: .shared)
-    @StateObject private var alarmStore = AlarmStore()
+    @StateObject private var alarmStore = AlarmStore.shared
     @ObservedObject private var inbox = AppRouteInbox.shared
     @State private var destination: AppRoutePolicy.Destination?
     @State private var appOpenTask: (id: UUID, task: Task<Void, Never>)?
@@ -220,13 +220,16 @@ struct AppRootView: View {
                 .first(where: { $0.activationState == .foregroundActive })?.keyWindow,
                   let root = window.rootViewController,
                   inbox.isCurrent(submittedAt) else { return }
-            let context = AppRoutePolicy.refreshedContext(
+            var context = AppRoutePolicy.refreshedContext(
                 store: alarmStore, onboarding: onboardingEngine,
                 permissionPromptActive: showWakeCheckPermissionDeniedPrompt,
                 alreadyPresented: root.presentedViewController != nil || destination != nil || presentingWakeFlow
             )
+            if case .editAlarm(let id) = route {
+                context.editableAlarmID = AlarmEditorRoute.editableAlarm(id: id, store: alarmStore)?.id
+            }
             guard let target = AppRoutePolicy.destination(for: route, context: context) else { return }
-            if route == .alarms || target != .alarmTab { bedsideNapID = nil }
+            if route != .newNap || target != .alarmTab { bedsideNapID = nil }
             destination = target
         }
     }

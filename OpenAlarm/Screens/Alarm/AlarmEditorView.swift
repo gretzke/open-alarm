@@ -4,6 +4,14 @@ enum AlarmEditorRoute: Identifiable, Equatable {
     case create
     case edit(UserAlarm)
 
+    @MainActor
+    static func editableAlarm(id: UUID, store: AlarmStore) -> UserAlarm? {
+        #if DEBUG && targetEnvironment(simulator)
+        if let seed = WidgetSnapshotRefresh.seededAlarm(id: id) { return seed }
+        #endif
+        return store.editableAlarm(id: id)
+    }
+
     var id: String {
         switch self {
         case .create:

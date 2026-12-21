@@ -323,3 +323,25 @@
 "widget_no_alarm" = "No alarm";
 "widget_unavailable" = "Alarm data unavailable";
 "widget_sample_name" = "Early shift";
+
+"widget_alarm_list" = "Alarms";
+"widget_action" = "Action";
+"widget_occurrence" = "Next alarm time";
+"widget_revision" = "Revision";
+"widget_daily" = "Every day";
+"widget_weekdays" = "Mon–Fri";
+"widget_once" = "One time";
+"widget_skipped" = "Next skipped";
+"widget_ringing" = "Ringing";
+"widget_snoozed" = "Snoozed";
+"widget_tasks" = "Open tasks";
+"widget_wake" = "Wake-up check";
+"widget_stopped" = "Finish in app";
+"widget_mismatch" = "Check in app";
+"widget_more" = "Show %lld more alarms";
+"widget_one_more" = "Show one more alarm";
+"widget_skip" = "Skip %@";
+"widget_undo" = "Undo skip for %@";
+"widget_alarm_time" = "Alarm at %@";
+"widget_on" = "On";
+"widget_off" = "Off";

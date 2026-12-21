@@ -8,16 +8,55 @@ enum WidgetSnapshotRefresh {
         let store = WidgetSnapshotStore()
         let reload: @Sendable () -> Void = {
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.nextAlarmKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.alarmListKind)
         }
         #if DEBUG && targetEnvironment(simulator)
         let arguments = ProcessInfo.processInfo.arguments
-        if let index = arguments.firstIndex(of: "uitestSeedWidget"), index + 1 < arguments.count {
-            store.write(seed(arguments[index + 1]))
+        let defaults = UserDefaults.standard
+        let key = "uitestSeedWidget"
+        let explicit = arguments.firstIndex(of: key).flatMap { arguments.dropFirst($0 + 1).first }
+        if let explicit {
+            defaults.set(true, forKey: key)
+            store.write(seed(explicit))
             reload()
+        }
+        if defaults.bool(forKey: key) {
+            // A background intent launch has no launch arguments. A normal
+            // foreground launch ends the seed, retaining the tapped editor ID.
+            seededRows = store.read()?.rows ?? []
+            AlarmWidgetAction.handler = { id, target, revision, occurrence in
+                defer { reload() }
+                guard var snapshot = store.read(),
+                      let index = snapshot.rows.firstIndex(where: { $0.id == id && $0.revision == revision }),
+                      snapshot.rows[index].allows(target) else { return }
+                var row = snapshot.rows[index]
+                row.state = target == .off ? .off : target == .skipNext ? .skipped : .on
+                row.canSkip = row.state == .on && !row.repeatDays.isEmpty
+                row.skippedDate = row.state == .skipped ? occurrence : nil
+                row.nextOccurrence = nextOccurrence(row)
+                row.revision = UUID().uuidString
+                snapshot.rows[index] = row
+                seededRows = snapshot.rows
+                store.write(snapshot)
+            }
+            if explicit == nil {
+                _ = NotificationCenter.default.addObserver(
+                    forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+                ) { _ in
+                    Task { @MainActor in
+                        guard UserDefaults.standard.bool(forKey: key) else { return }
+                        UserDefaults.standard.removeObject(forKey: key)
+                        install()
+                    }
+                }
+            }
             return
         }
         #endif
 
+        AlarmWidgetAction.handler = { id, target, revision, occurrence in
+            await AlarmStore.shared.performWidgetAction(id: id, target: target, revision: revision, occurrence: occurrence)
+        }
         let publisher = WidgetSnapshotPublisher(store: store, read: {
             let registrations = try AlarmManager.shared.alarms.map(AlarmKitScheduler.snapshot)
             return try AlarmPersistence.shared.widgetSnapshot(registrations: registrations, now: .now)
@@ -44,6 +83,56 @@ enum WidgetSnapshotRefresh {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private static var seededRows: [WidgetSnapshot.Row] = []
+
+    static func seededAlarm(id: UUID) -> UserAlarm? {
+        guard let row = seededRows.first(where: { $0.id == id && !$0.state.running }) else { return nil }
+        return UserAlarm(id: id, trigger: .time(hour: row.hour, minute: row.minute),
+                         recurrence: row.repeatDays.isEmpty ? .none : .weekly(row.repeatDays),
+                         isEnabled: row.state != .off)
+    }
+
+    private static func nextOccurrence(_ row: WidgetSnapshot.Row) -> Date? {
+        BridgeDateCalculator.nextOccurrences(count: 1, hour: row.hour, minute: row.minute,
+                                             repeatDays: row.repeatDays, after: row.skippedDate ?? .now, calendar: .current).first
+    }
+
+    private static func listSeed(_ state: String) -> WidgetSnapshot {
+        func sample(_ hour: Int, _ minute: Int, _ days: [AlarmWeekday], _ state: WidgetSnapshot.Row.State) -> WidgetSnapshot.Row {
+            var row = WidgetSnapshot.Row(id: UUID(), hour: hour, minute: minute, repeatDays: days, state: state,
+                                         canSkip: state == .on && !days.isEmpty, revision: UUID().uuidString)
+            if state == .skipped { row.skippedDate = nextOccurrence(row) }
+            row.nextOccurrence = nextOccurrence(row)
+            return row
+        }
+        var rows = [
+            sample(6, 45, [.monday, .tuesday, .wednesday, .thursday, .friday], .on),
+            sample(7, 0, AlarmWeekday.allCases, .skipped),
+            sample(7, 30, [], .off),
+            sample(8, 5, [.saturday, .sunday], .on),
+            sample(10, 30, [.monday, .wednesday, .friday], .on),
+            sample(22, 30, [], .on)
+        ]
+        switch state {
+        case "list-empty": rows = []
+        case "list-one": rows = [rows[0]]
+        case "list-strip": rows = [sample(6, 45, AlarmWeekday.allCases.filter { $0 != .friday }, .off)]
+        case "list-two": rows = [rows[1], rows[2]]
+        case "list-overflow":
+            rows.insert(sample(11, 45, [], .on), at: 5)
+            rows.insert(sample(13, 30, [], .off), at: 6)
+        case "list-active":
+            rows = zip(rows, [WidgetSnapshot.Row.State.ringing, .snoozed, .tasks, .wakeCheck, .stopped]).map {
+                sample($0.hour, $0.minute, $0.repeatDays, $1)
+            }
+        case "list-tasks": rows = [sample(7, 30, [], .tasks), sample(8, 5, [.saturday, .sunday], .wakeCheck)]
+        case "list-stopped": rows = [sample(10, 30, [.monday, .wednesday, .friday], .stopped)]
+        case "list-mismatch": rows = [sample(6, 45, AlarmWeekday.allCases, .mismatch), rows[2]]
+        default: break
+        }
+        return WidgetSnapshot(publishedAt: .now, rings: [], rows: rows)
+    }
+
     private static func seed(_ state: String) -> WidgetSnapshot? {
         let now = Date.now
         let single = WidgetSnapshot.Ring(
@@ -56,6 +145,9 @@ enum WidgetSnapshotRefresh {
         )
         let rings: [WidgetSnapshot.Ring]
         switch state {
+        case "list", "list-overflow", "list-active", "list-tasks", "list-stopped",
+             "list-mismatch", "list-one", "list-two", "list-strip", "list-empty":
+            return listSeed(state)
         case "none": rings = []
         case "one": rings = [single]
         case "nap": rings = [nap]

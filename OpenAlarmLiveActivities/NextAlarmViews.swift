@@ -7,7 +7,7 @@ private extension Color {
     }
 }
 
-private struct WidgetInk {
+struct WidgetInk {
     let dark: Bool
     let accented: Bool
 
@@ -15,6 +15,10 @@ private struct WidgetInk {
     var secondary: Color { accented ? .primary.opacity(0.88) : Color(rgb: dark ? 0xa3acb7 : 0x526272) }
     var off: Color { accented ? .primary.opacity(0.72) : Color(rgb: dark ? 0x8e8e93 : 0x697583) }
     var accent: Color { accented ? .primary : Color(rgb: dark ? 0x64d2ff : 0x007297) }
+    var active: Color { accented ? .primary : Color(rgb: dark ? 0x64d2ff : 0x00a4d5) }
+    var hand: Color { Color(rgb: dark ? 0x002637 : 0x09283a) }
+    var well: Color { accented ? .primary.opacity(0.1) : Color(rgb: dark ? 0x202226 : 0xedf2f6) }
+    var track: Color { accented ? .primary.opacity(0.26) : Color(rgb: dark ? 0x36373d : 0xd5dce2) }
     var separator: Color {
         if accented { return .primary.opacity(0.2) }
         return dark ? .white.opacity(0.15) : Color(rgb: 0x112f48).opacity(0.11)
@@ -80,7 +84,7 @@ struct NextAlarmView: View {
     }
 }
 
-private struct WidgetStatus: View {
+struct WidgetStatus: View {
     let empty: Bool
     let family: WidgetFamily
     let ink: WidgetInk
@@ -266,10 +270,11 @@ private struct HomeRings: View {
     }
 }
 
-private struct RingTime: View {
+struct RingTime: View {
     let ring: NextRing
     let size: CGFloat
     var circle = false
+    var centered = false
 
     static func width(for ring: NextRing, size: CGFloat, circle: Bool = false) -> CGFloat {
         let text = ring.time
@@ -297,7 +302,7 @@ private struct RingTime: View {
                 .font(.system(size: fontSize, weight: .bold, design: .rounded))
                 .tracking(-0.025 * fontSize)
                 .lineLimit(1).minimumScaleFactor(0.5).layoutPriority(1)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: circle ? .center : .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: circle || centered ? .center : .leading)
         }
     }
 
@@ -314,9 +319,10 @@ private struct RingTime: View {
     }
 }
 
-private struct AlarmDial: View {
+struct AlarmDial: View {
     let date: Date
     let ink: WidgetInk
+    var inactive = false
 
     var body: some View {
         let middle = Color(rgb: ink.dark ? 0x64d2ff : 0x23b7e7)
@@ -326,18 +332,18 @@ private struct AlarmDial: View {
             .init(color: Color(rgb: ink.dark ? 0x64d2ff : 0x00a4d5), location: 1)
         ], startPoint: UnitPoint(x: 0.2, y: 0), endPoint: UnitPoint(x: 0.8, y: 1))
         ZStack {
-            DialShape(part: .bells).fill(middle)
-            DialShape(part: .face).fill(gradient)
+            DialShape(part: .bells).fill(inactive ? ink.off : middle)
+            DialShape(part: .face).fill(inactive ? AnyShapeStyle(ink.off) : AnyShapeStyle(gradient))
             ZStack {
                 DialShape(part: .ticks(cardinal: true)).opacity(0.93)
                 DialShape(part: .ticks(cardinal: false)).opacity(0.48)
                 DialShape(part: .hands(date))
             }
-            .foregroundStyle(Color(rgb: ink.dark ? 0x002637 : 0x09283a))
+            .foregroundStyle(ink.hand)
             .blendMode(ink.accented ? .destinationOut : .normal)
         }
         .compositingGroup()
-        .widgetAccentable()
+        .widgetAccentable(!inactive)
         .environment(\.layoutDirection, .leftToRight)
         .accessibilityHidden(true)
     }
