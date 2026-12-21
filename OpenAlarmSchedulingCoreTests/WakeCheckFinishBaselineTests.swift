@@ -18,7 +18,7 @@ final class WakeCheckFinishBaselineTests: WakeCheckFinishTestCase {
             let disabled = try XCTUnwrap(store.alarms.first)
             XCTAssertFalse(disabled.isEnabled)
             try await store.setAlarmEnabled(disabled, enabled: true)
-            XCTAssertEqual(store.hasPendingEdit(alarm.id), true)
+            XCTAssertEqual(store.hasPendingEdit(alarm.id), false)
             guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Missing backup") }
         case .edit:
             if kind == .nap {
@@ -57,7 +57,7 @@ final class WakeCheckFinishBaselineTests: WakeCheckFinishTestCase {
     }
 
     func testConfirmDisposableReenable() async throws {
-        try await check(.disposable, .reenable, .rearmed)
+        try await check(.disposable, .reenable, .deleted)
     }
 
     func testConfirmKeptNone() async throws {
@@ -69,7 +69,7 @@ final class WakeCheckFinishBaselineTests: WakeCheckFinishTestCase {
     }
 
     func testConfirmKeptReenable() async throws {
-        try await check(.kept, .reenable, .rearmed)
+        try await check(.kept, .reenable, .off)
     }
 
     func testConfirmRepeatingNone() async throws {

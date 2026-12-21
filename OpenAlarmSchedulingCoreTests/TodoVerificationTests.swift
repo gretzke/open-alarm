@@ -85,13 +85,17 @@ final class TodoVerificationTests: ActiveOccurrenceTestCase {
         }
         XCTAssertTrue(expected.isEnabled)
         XCTAssertFalse(expected.isRepeating)
-        XCTAssertEqual(o.store.hasPendingEdit(o.id), true)
+        XCTAssertEqual(o.store.hasPendingEdit(o.id), !reenable)
         try await advance(o, remaining: -1)
         await o.store.completeDisarmChallenge(for: o.id)
         XCTAssertEqual(o.store.wakeCheckSessions[o.id]?.cycle, 2)
-        XCTAssertEqual(o.store.hasPendingEdit(o.id), true, "Cycle 2 lost edit")
+        XCTAssertEqual(o.store.hasPendingEdit(o.id), !reenable)
         try await advance(o, remaining: 120)
         await o.store.confirmWakeUpCheck(for: o.id)
+        if reenable {
+            assertOutcome(kind.outcome, o.store, o.id)
+            return
+        }
         let saved = persistence.loadUserAlarms().first
         XCTAssertEqual(saved?.isEnabled, true, saved == nil ? "One-time alarm deleted" : "One-time alarm switched off")
         checkPrimary(expected, "Cycle 2 confirmation")

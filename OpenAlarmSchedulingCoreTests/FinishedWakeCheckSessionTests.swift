@@ -365,7 +365,7 @@ extension FinishedWakeCheckSessionTests {
         let o = try await checkWithDefaultsOff(.repeating)
         try await installOldPrimary(o)
         try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: false)
-        checkPrimary(o.alarm, "Before recovery")
+        XCTAssertNil(manager.requests[o.id])
         let store = try await openWithFinishedCheck(o)
         XCTAssertEqual(store.alarms.first?.isEnabled, false)
         XCTAssertTrue(manager.requests.isEmpty)

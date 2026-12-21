@@ -646,7 +646,6 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         let start = manager.calls.count
         let pending = store.disarmPresentation != nil
         let wasRinging = manager.alerting.contains(occurrence.id)
-        var afterOff = start
         let expected: AlarmSchedule
         if alarm.isNap {
             expected = .fixed(try XCTUnwrap(alarm.fixedTriggerDate).addingTimeInterval(600))
@@ -655,8 +654,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             try await store.setAlarmEnabled(alarm, enabled: false)
             let disabled = try XCTUnwrap(store.alarms.first)
             XCTAssertFalse(disabled.isEnabled)
-            XCTAssertNil(manager.requests[alarm.id])
-            afterOff = manager.calls.count
+            if pending { XCTAssertNil(manager.requests[alarm.id]) }
+            else { XCTAssertNotNil(manager.requests[occurrence.id]) }
             try await store.setAlarmEnabled(disabled, enabled: true)
             expected = .runtimeSchedule(for: alarm)
         } else {
@@ -669,17 +668,22 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
                 repeatDays: alarm.sortedRepeatDays
             )
         }
-        if !alarm.isNap && (!toggle || pending) {
-            let from = toggle ? afterOff : start
-            let calls = manager.calls.dropFirst(from)
+        if !alarm.isNap {
+            let calls = manager.calls.dropFirst(start)
             let siblings = alarm.activeOverride?.bridgeAlarmIDs.filter { $0 != occurrence.id } ?? []
-            XCTAssertEqual(calls.count, siblings.count * 2)
             for id in siblings {
                 XCTAssertTrue(calls.contains(.stop(id)))
                 XCTAssertTrue(calls.contains(.cancel(id)))
             }
-            XCTAssertFalse(calls.contains(.stop(occurrence.id)) || calls.contains(.cancel(occurrence.id)))
-            XCTAssertFalse(calls.contains(.schedule(alarm.id)))
+            if toggle && alarm.isRepeating && (pending || occurrence.id != alarm.id) {
+                assertRegistration(occurrence, schedule: expected, settings: initialSettings, id: alarm.id)
+            } else {
+                XCTAssertEqual(calls.count, siblings.count * 2)
+                XCTAssertFalse(calls.contains(.schedule(alarm.id)))
+            }
+            if !pending {
+                XCTAssertFalse(calls.contains(.stop(occurrence.id)) || calls.contains(.cancel(occurrence.id)))
+            }
             XCTAssertEqual(manager.alerting.contains(occurrence.id), wasRinging)
             XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, alarm.snoozeCount)
             if !pending {
@@ -692,21 +696,17 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             let backupID = try XCTUnwrap(store.wakeCheckSessions[alarm.id]?.backupID)
             guard case .wakeCheckBackup = manager.requests[backupID] else { return XCTFail("Missing check") }
             await store.confirmWakeUpCheck(for: alarm.id)
+            if toggle && !alarm.isRepeating {
+                assertOutcome(occurrence.kind.outcome, store, alarm.id)
+                return
+            }
             XCTAssertEqual(Set(manager.requests.keys), [alarm.id])
             assertRegistration(occurrence, schedule: expected, settings: effectiveDefaults(occurrence), id: alarm.id)
             assertOutcome(.rearmed, store, alarm.id)
             return
         }
         let calls = manager.calls.dropFirst(start)
-        if let bridges = alarm.activeOverride?.bridgeAlarmIDs {
-            for id in bridges {
-                XCTAssertTrue(calls.contains(.stop(id)))
-                XCTAssertTrue(calls.contains(.cancel(id)))
-            }
-            XCTAssertEqual(calls.last, .schedule(alarm.id))
-        } else {
-            XCTAssertEqual(Array(calls), [.stop(alarm.id), .cancel(alarm.id), .schedule(alarm.id)])
-        }
+        XCTAssertEqual(Array(calls), [.stop(alarm.id), .cancel(alarm.id), .schedule(alarm.id)])
         XCTAssertEqual(Set(manager.requests.keys).subtracting(
             [BackstopSlotStore.backstopID(forParent: alarm.id, defaults: defaults)].compactMap { $0 }
         ), [alarm.id])
@@ -759,6 +759,13 @@ extension ActiveOccurrenceTestCase {
     func checkSettingsAfterRearm(_ occurrence: Occurrence, toggle: Bool) async throws {
         try await rearm(occurrence, toggle: toggle)
         let id = occurrence.id
+        if toggle {
+            let calls = manager.calls
+            try await changeSettings(occurrence)
+            XCTAssertEqual(manager.calls, calls)
+            assertOutcome(occurrence.kind.outcome, occurrence.store, id)
+            return
+        }
         let rearmed = try XCTUnwrap(occurrence.store.alarms.first)
         let start = manager.calls.count
         try await changeSettings(occurrence)

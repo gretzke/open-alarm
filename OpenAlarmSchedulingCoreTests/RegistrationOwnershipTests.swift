@@ -154,7 +154,7 @@ extension StopWithoutAppTests {
             case .edit: try await o.store.updateAlarm(saved, with: AlarmDraft(alarm: saved))
             case .undo: try await o.store.removeNextOccurrenceOverride(saved)
             }
-            XCTAssertEqual(Set(manager.requests.keys), action == .edit || action == .undo ? [o.id] : [], "\(action)")
+            XCTAssertEqual(Set(manager.requests.keys), [.disable, .edit, .undo].contains(action) ? [o.id] : [], "\(action)")
         }
     }
 

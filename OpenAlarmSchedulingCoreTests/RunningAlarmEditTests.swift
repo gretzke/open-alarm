@@ -21,10 +21,15 @@ final class RunningAlarmEditTests: ActiveOccurrenceTestCase {
             if toggle {
                 try await store.setAlarmEnabled(current, enabled: false, skipNext: false)
                 XCTAssertFalse(try XCTUnwrap(store.alarms.first).isEnabled)
-                if stage != .check { XCTAssertNil(manager.requests[o.id]) }
+                if stage == .tasks { XCTAssertNil(manager.requests[o.id]) }
+                else { XCTAssertEqual(manager.calls, before) }
                 let afterOff = manager.calls
                 try await store.setAlarmEnabled(XCTUnwrap(store.alarms.first), enabled: true)
-                if stage == .tasks || stage == .check { XCTAssertEqual(manager.calls, afterOff, "\(kind)") }
+                if stage == .tasks && current.isRepeating {
+                    assertRegistration(o, schedule: .runtimeSchedule(for: current), settings: initialSettings)
+                } else {
+                    XCTAssertEqual(manager.calls, afterOff, "\(kind)")
+                }
             } else {
                 var draft = AlarmDraft(alarm: current)
                 draft.time = current.isRepeating ? weeklyEditTime() : Date.now.addingTimeInterval(7200)
@@ -50,7 +55,7 @@ final class RunningAlarmEditTests: ActiveOccurrenceTestCase {
                 }
                 XCTAssertEqual(deadline, session?.deadlineAt)
                 await store.confirmWakeUpCheck(for: o.id)
-            } else if !toggle || stage == .tasks {
+            } else {
                 if stage == .snooze { try await ring(o, observed: false) }
                 if stage != .tasks { try await stopForTasks(o) }
                 XCTAssertEqual(store.disarmPresentation?.id, o.id)
@@ -61,6 +66,10 @@ final class RunningAlarmEditTests: ActiveOccurrenceTestCase {
                 await store.completeDisarmChallenge(for: o.id)
             }
             await store.handleAppOpened()
+            if toggle && !saved.isRepeating {
+                assertOutcome(kind.outcome, store, o.id)
+                continue
+            }
             XCTAssertEqual(Set(manager.requests.keys), [o.id], "\(kind)")
             assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: store.defaultSharedSettings)
             assertOutcome(.rearmed, store, o.id)

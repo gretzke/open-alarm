@@ -327,7 +327,7 @@ final class AlarmWidgetActionTests: ActiveOccurrenceTestCase {
                 if !once {
                     XCTAssertNotNil(manager.requests[id])
                     let snapshot = try persistence.widgetSnapshot(registrations: manager.alarms, now: .now)
-                    XCTAssertTrue(snapshot.rings.contains { $0.alarmID == a.id })
+                    XCTAssertEqual(snapshot.rings.contains { $0.alarmID == a.id }, target != .off || bridge)
                 }
             }
         }
