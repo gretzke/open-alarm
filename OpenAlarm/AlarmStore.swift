@@ -646,7 +646,7 @@ final class AlarmStore: ObservableObject {
 
         // Clean up wake-check session if active
         if let session = wakeCheckSessions[alarm.id] {
-            if let backup = session.separateBackupID { _ = cancelAuxiliaryRegistration(id: backup) }
+            if let backup = session.separateBackupID { cancelSeparateBackup(backup, for: alarm.id) }
             wakeCheckNotificationService.cancelNotification(id: session.notificationID)
             wakeCheckSessions.removeValue(forKey: alarm.id)
             persistence.saveWakeCheckSessions(wakeCheckSessions)
@@ -1091,7 +1091,7 @@ final class AlarmStore: ObservableObject {
         }()
         let armedEdit = alarms.first { $0.id == alarmID }?.hasArmedEdit == true
         if let backup = session.separateBackupID {
-            _ = cancelAuxiliaryRegistration(id: backup)
+            cancelSeparateBackup(backup, for: alarmID)
         } else if !keepWeekly && !armedEdit {
             try? alarmManager.stop(id: session.backupID)
             cancelRegistration(id: session.backupID, reason: reason)
@@ -1181,7 +1181,7 @@ final class AlarmStore: ObservableObject {
                     )
                     if let backup = session.separateBackupID,
                        persistence.loadWakeCheckSessions()[alarmID]?.separateBackupID != backup {
-                        _ = cancelAuxiliaryRegistration(id: backup)
+                        cancelSeparateBackup(backup, for: alarmID)
                     }
                 }
 
@@ -1432,7 +1432,7 @@ final class AlarmStore: ObservableObject {
             notificationID: notificationID,
             ringtoneID: ringtoneID
         )
-        if let backup = previousSession?.separateBackupID { _ = cancelAuxiliaryRegistration(id: backup) }
+        if let backup = previousSession?.separateBackupID { cancelSeparateBackup(backup, for: alarmID) }
         if alarm.hasArmedEdit { session.separateBackupID = UUID() }
         wakeCheckSessions[alarmID] = session
         persistence.saveWakeCheckSessions(wakeCheckSessions)
@@ -1483,7 +1483,7 @@ final class AlarmStore: ObservableObject {
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
         if let backup = session.separateBackupID {
             if persistence.loadWakeCheckSessions()[alarmID]?.separateBackupID != backup {
-                _ = cancelAuxiliaryRegistration(id: backup)
+                cancelSeparateBackup(backup, for: alarmID)
             }
         } else if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
             await reconcileLateWrite(alarmID: alarmID, reason: "late-backup", writeFailed: written == nil)
@@ -2266,8 +2266,7 @@ final class AlarmStore: ObservableObject {
 
             guard !shouldKeep else { continue }
 
-            try? alarmManager.stop(id: backstopID)
-            try? alarmManager.cancelAndRefreshWidget(id: backstopID)
+            guard cancelAuxiliaryRegistration(id: backstopID) else { continue }
             if BackstopSlotStore.backstopID(forParent: parentID, defaults: defaults) == backstopID {
                 BackstopSlotStore.clear(forParent: parentID, defaults: defaults)
             }
@@ -2287,6 +2286,12 @@ final class AlarmStore: ObservableObject {
 
     private func isCurrentWakeCheckSession(alarmID: UUID, cycle: Int) -> Bool {
         wakeCheckSessions[alarmID]?.cycle == cycle
+    }
+
+    private func cancelSeparateBackup(_ id: UUID, for parent: UUID) {
+        guard !cancelAuxiliaryRegistration(id: id),
+              BackstopSlotStore.backstopID(forParent: parent, defaults: defaults) == nil else { return }
+        BackstopSlotStore.set(backstopID: id, forParent: parent, defaults: defaults)
     }
 
     private func cancelAuxiliaryRegistration(id: UUID, replacingBridge: Bool = false) -> Bool {
@@ -2327,7 +2332,7 @@ final class AlarmStore: ObservableObject {
         for (alarmID, session) in wakeCheckSessions {
             let alarmExists = alarms.contains { $0.id == alarmID }
             if !alarmExists {
-                if let backup = session.separateBackupID { _ = cancelAuxiliaryRegistration(id: backup) }
+                if let backup = session.separateBackupID { cancelSeparateBackup(backup, for: alarmID) }
                 wakeCheckSessions.removeValue(forKey: alarmID)
                 wakeCheckNotificationService.cancelNotification(id: session.notificationID)
                 cleaned = true

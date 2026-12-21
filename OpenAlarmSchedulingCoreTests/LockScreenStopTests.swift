@@ -730,3 +730,42 @@ extension StopWithoutAppTests {
         }
     }
 }
+
+extension StopWithoutAppTests {
+    func testRejectedCheckBackupRemainsReachable() async throws {
+        enum Recovery: CaseIterable { case delete, sweep, occupied }
+        for recovery in Recovery.allCases {
+            check = true
+            let o = try await stopEdited(.kept, snoozed: true)
+            let store = await openChallenge(o.id)
+            await store.completeDisarmChallenge(for: o.id)
+            let backup = try XCTUnwrap(store.wakeCheckSessions[o.id]?.separateBackupID)
+            let occupied = UUID()
+            if recovery == .occupied {
+                BackstopSlotStore.set(backstopID: occupied, forParent: o.id, defaults: defaults)
+            }
+            manager.failCancelIDs = [backup]
+            let before = manager.calls.count
+            await store.confirmWakeUpCheck(for: o.id)
+            XCTAssertEqual(manager.calls.dropFirst(before).filter { $0 == .cancel(backup) }.count, 2)
+            XCTAssertNotNil(manager.requests[backup])
+            XCTAssertEqual(BackstopSlotStore.backstopID(forParent: o.id, defaults: defaults),
+                           recovery == .occupied ? occupied : backup)
+            if recovery == .sweep {
+                await store.handleAppOpened()
+                XCTAssertEqual(BackstopSlotStore.backstopID(forParent: o.id, defaults: defaults), backup)
+            }
+            manager.failCancelIDs = []
+            switch recovery {
+            case .occupied: continue
+            case .delete:
+                store.deleteAlarm(o.alarm)
+                XCTAssertTrue(manager.requests.isEmpty)
+            case .sweep:
+                await store.handleAppOpened()
+                XCTAssertEqual(Set(manager.requests.keys), [o.id])
+            }
+            XCTAssertNil(BackstopSlotStore.backstopID(forParent: o.id, defaults: defaults))
+        }
+    }
+}
