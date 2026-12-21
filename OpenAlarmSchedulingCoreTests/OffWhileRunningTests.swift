@@ -342,6 +342,53 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
         observation.cancel()
     }
 
+    func testLimitAndBackstopStopKeepOnlyThisRun() async throws {
+        for kind in kinds {
+            let o = try await begin(kind, .ring)
+            try await turnOff(o, .ring)
+            let parent = o.alarm.id
+            for _ in 0..<3 {
+                try await lockScreenSnooze(o)
+                try await ring(o, observed: false)
+            }
+            guard case .limitReached(let alarms) = AlarmIntentLifecycle.snooze(
+                id: o.id, persistence: persistence, alarmManager: manager, defaults: defaults
+            ) else { return XCTFail("Expected the snooze limit") }
+            await AlarmIntentLifecycle.routeLimitReachedToDisarm(
+                intentID: o.id, alarms: alarms, persistence: persistence, alarmManager: manager, defaults: defaults
+            )
+            let backstop = try XCTUnwrap(slot(parent))
+            XCTAssertEqual(Set(manager.requests.keys), [backstop])
+            manager.alerting.insert(backstop)
+            let store = launchStore()
+            XCTAssertEqual(store.pendingOffStates[parent], .ringing)
+            XCTAssertEqual(try snapshot().rows.first?.state, .ringing)
+            try await performStopIntent(backstop)
+            let replacement = try XCTUnwrap(slot(parent))
+            XCTAssertNotEqual(backstop, replacement)
+            XCTAssertEqual(Set(manager.requests.keys), [replacement])
+            await store.handleAppOpened()
+            XCTAssertEqual(store.pendingOffStates[parent], .tasks)
+            XCTAssertEqual(store.disarmPresentation?.tasks, initialSettings.tasks)
+            await store.completeDisarmChallenge(for: parent)
+            XCTAssertEqual(store.pendingOffStates[parent], .wakeCheck)
+            await store.confirmWakeUpCheck(for: parent)
+            XCTAssertNil(store.pendingOffStates[parent])
+            XCTAssertTrue(manager.requests.isEmpty)
+            XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().isEmpty)
+        }
+    }
+
+    func testOffThenStopWhileClosedDropsWeeklyBeforeOpening() async throws {
+        let o = try await begin(.repeating, .ring)
+        try await turnOff(o, .ring)
+        try await performStopIntent(o.id)
+        XCTAssertEqual(Set(manager.requests.keys), [try XCTUnwrap(slot(o.id))])
+        XCTAssertTrue(try snapshot().rings.isEmpty)
+        XCTAssertEqual(try snapshot().rows.first?.state, .tasks)
+        try await finishOff(o, .tasks)
+    }
+
     func testOffUnansweredWeeklyFinishesOnUpdateOpenOrOn() async throws {
         for path in ["update", "open", "on"] {
             let o = try await prepare(.repeating, age: 1800)

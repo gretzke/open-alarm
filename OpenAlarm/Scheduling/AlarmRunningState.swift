@@ -41,7 +41,7 @@ struct AlarmRunningState {
             if alerting { reasons.insert(.ringing) }
             if due { reasons.insert(.recentlyDue) }
             if snoozed { reasons.insert(.snoozed) }
-            if (alerting || due || snoozed) && id != alarm.id { retainedBridges.append(id) }
+            if (alerting || due || snoozed) && bridges.contains(id) { retainedBridges.append(id) }
         }
         if alarm.lifecycleState == .awaitingDisarmChallenge || pendingParents.contains(alarm.id) {
             reasons.insert(.tasks)
