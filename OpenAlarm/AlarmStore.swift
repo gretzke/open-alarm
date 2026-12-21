@@ -1031,20 +1031,14 @@ final class AlarmStore: ObservableObject {
         }
     }
 
-    func confirmWakeUpCheck(for alarmID: UUID) async {
-        guard let session = wakeCheckSessions[alarmID] else { return }
-
+    private func endWakeCheckSession(for alarmID: UUID, session: WakeCheckSession) {
         // Clean up grace tracking
         var graceApplied = loadGraceAppliedIDs()
         graceApplied.remove(alarmID)
         saveGraceAppliedIDs(graceApplied)
 
-        // Cancel the wake-check notification and backup alarm
         wakeCheckNotificationService.cancelNotification(id: session.notificationID)
-        try? alarmManager.stop(id: alarmID)
-        cancelRegistration(id: alarmID, reason: "wake-check-confirmed")
 
-        // Remove session
         wakeCheckSessions.removeValue(forKey: alarmID)
         persistence.saveWakeCheckSessions(wakeCheckSessions)
 
@@ -1057,6 +1051,13 @@ final class AlarmStore: ObservableObject {
         if wakeUpCheckConfirmationPresentation?.id == alarmID {
             wakeUpCheckConfirmationPresentation = nil
         }
+    }
+
+    func confirmWakeUpCheck(for alarmID: UUID) async {
+        guard let session = wakeCheckSessions[alarmID] else { return }
+        endWakeCheckSession(for: alarmID, session: session)
+        try? alarmManager.stop(id: alarmID)
+        cancelRegistration(id: alarmID, reason: "wake-check-confirmed")
 
         // Restore alarm state via state machine
         guard let alarm = alarms.first(where: { $0.id == alarmID }) else { return }
@@ -1069,17 +1070,7 @@ final class AlarmStore: ObservableObject {
             alarm: alarm,
             resolvedSettings: settings
         )
-        runtimePhases[alarmID] = result.phase
-
-        // Post-confirmation bookkeeping (snooze reset, lifecycleState, disable)
-        // is persisted by the state machine's `.persist` effect.
-        var effectAlarm = alarm
-        for effect in result.effects {
-            await executeSideEffect(effect, for: effectAlarm, reason: "wake-check-ended")
-            if case .persist(let updated) = effect {
-                effectAlarm = updated
-            }
-        }
+        await apply(result, to: alarm, reason: "wake-check-ended")
     }
 
     /// Tracks which alarm IDs have already received a notification-tap grace
@@ -1281,8 +1272,18 @@ final class AlarmStore: ObservableObject {
         guard let alarm = alarms.first(where: { $0.id == alarmID }) else { return }
         let settings = resolvedSettingsForAlarm(alarm)
 
-        // Process through state machine
-        await process(event: .challengeCompleted(alarmKitID: completedAlarmKitID), for: alarmID)
+        let event = AlarmEvent.challengeCompleted(alarmKitID: completedAlarmKitID)
+        let result = AlarmStateMachine.transition(
+            current: runtimePhases[alarmID] ?? .idle,
+            event: event,
+            alarm: alarm,
+            resolvedSettings: settings
+        )
+        // End the old cycle before any effect can suspend or register the next alarm.
+        if result.phase != .awaitingWakeCheck, let session = wakeCheckSessions[alarmID] {
+            endWakeCheckSession(for: alarmID, session: session)
+        }
+        await apply(result, to: alarm, reason: event.diagnosticReason)
 
         let phase = runtimePhases[alarmID]
 
@@ -1952,13 +1953,17 @@ final class AlarmStore: ObservableObject {
             resolvedSettings: settings
         )
 
-        runtimePhases[alarmID] = result.phase
+        await apply(result, to: alarm, reason: reason ?? event.diagnosticReason)
+    }
+
+    private func apply(_ result: AlarmStateMachine.TransitionResult, to alarm: AlarmDefinition, reason: String) async {
+        runtimePhases[alarm.id] = result.phase
 
         // Effects that follow a `.persist` must see the updated alarm (e.g. a
         // reset snooze count when the re-arm configuration is built).
         var effectAlarm = alarm
         for effect in result.effects {
-            await executeSideEffect(effect, for: effectAlarm, reason: reason ?? event.diagnosticReason)
+            await executeSideEffect(effect, for: effectAlarm, reason: reason)
             if case .persist(let updated) = effect {
                 effectAlarm = updated
             }
