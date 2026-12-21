@@ -547,3 +547,20 @@ extension StopWithoutAppTests {
         XCTAssertTrue(manager.requests.isEmpty, "weekly survives confirmation: \(manager.requests.keys)")
     }
 }
+
+extension StopWithoutAppTests {
+    func testReviewArmedWidgetDuringTasksAndCheck() async throws {
+        tasks = true
+        check = true
+        let o = try await stopEdited(.disposable, snoozed: true)
+        let date = try armedDate()
+        let store = await openChallenge(o.id)
+        for inCheck in [false, true] {
+            if inCheck { await store.completeDisarmChallenge(for: o.id) }
+            let now = Date.now
+            let snapshot = try persistence.widgetSnapshot(registrations: manager.alarms, now: now)
+            XCTAssertEqual(NextRingResolver.rings(in: snapshot, after: now, calendar: .current).map(\.date), [date])
+            XCTAssertTrue(try persistence.widgetSnapshot(registrations: manager.alarms, now: date).rings.isEmpty)
+        }
+    }
+}

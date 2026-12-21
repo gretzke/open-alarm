@@ -10,7 +10,8 @@ enum WidgetSnapshotBuilder {
         for alarm in alarms where !alarm.isTryOut {
             let bridges = alarm.activeOverride?.bridgeAlarmIDs ?? []
             let ids = [alarm.id] + bridges
-            let session = sessions[alarm.id]
+            let armedEdit = alarm.armedEditDate.map { $0 > now } == true
+            let session = armedEdit ? nil : sessions[alarm.id]
             if let session {
                 guard alarm.isRepeating, !alarm.isNap else { continue }
                 if alarm.isEnabled, alarm.activeOverride == nil, now < session.deadlineAt {
@@ -36,7 +37,7 @@ enum WidgetSnapshotBuilder {
                         schedule = .fixed(date)
                     case .relative(let hour, let minute, let days):
                         if days.isEmpty {
-                            guard registration.state == .scheduled, !disarming else { continue }
+                            guard registration.state == .scheduled, !disarming || armedEdit else { continue }
                         }
                         schedule = .wallClock(hour: hour, minute: minute, repeatDays: days)
                     case nil: continue
