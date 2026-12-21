@@ -57,6 +57,29 @@ extension StopWithoutAppTests {
         }
     }
 
+    func testRepairRetriesAfterFailedWriteAndFailedRead() async throws {
+        for withCheck in [false, true] {
+            check = withCheck
+            let o = try await readyToStop()
+            manager.beforeWrite = { [unowned self] id in
+                guard id == o.id else { return }
+                manager.beforeWrite = nil
+                let store = await openChallenge(id)
+                await store.completeDisarmChallenge(for: id)
+                manager.failScheduleID = id
+                manager.onScheduleFailure = { [unowned self] _ in
+                    manager.failScheduleID = nil
+                    manager.failRead = true
+                }
+            }
+            try await performStopIntent(o.id)
+            XCTAssertNil(manager.failScheduleID)
+            XCTAssertTrue(manager.failRead)
+            manager.failRead = false
+            if withCheck { try assertBackup(o.id) } else { assertWeekly(o.alarm, "failed write and read") }
+        }
+    }
+
     func testRepairRetiresExhaustedOverrideFromOlderSave() async throws {
         let o = try await readyToStop(lastBridge: true)
         let stale = persistence.loadUserAlarms()

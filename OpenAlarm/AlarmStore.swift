@@ -1550,12 +1550,15 @@ final class AlarmStore: ObservableObject {
     private func reconcileLateWrite(alarmID id: UUID, reason: String, writeFailed: Bool = false) async {
         var wanted = wantedRegistration(for: id, previous: nil)
         var failed = writeFailed
+        var unchanged = false
         for _ in 0..<3 {
             guard let request = wanted else { break }
             if failed {
                 // A duplicate-ID rejection leaves the concurrent write intact.
-                // Retry only in a slot that is still empty, without canceling it.
-                guard let entries = try? alarmManager.alarms, !entries.contains(where: { $0.id == id }) else { return }
+                // Retry without canceling it, and only in a slot that is empty or,
+                // if the read fails too, for a request that nothing has replaced.
+                let entries = try? alarmManager.alarms
+                guard entries.map({ !$0.contains { $0.id == id } }) ?? unchanged else { return }
             } else {
                 if case .wakeCheckBackup(_, let deadline, _, _) = request,
                    (try? alarmManager.alarms.first { $0.id == id }?.schedule) == .fixed(deadline) { return }
@@ -1565,7 +1568,8 @@ final class AlarmStore: ObservableObject {
 
             failed = !(await writeRegistration(request, id: id, reason: reason))
             wanted = wantedRegistration(for: id, previous: request)
-            if !failed, wanted?.matchesParentRegistration(request) == true {
+            unchanged = wanted?.matchesParentRegistration(request) == true
+            if !failed, unchanged {
                 if case .primary(_, _, _, _, let tone?) = request {
                     persistLastScheduledRingtoneID(tone, for: id)
                 }
