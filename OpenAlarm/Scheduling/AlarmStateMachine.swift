@@ -263,7 +263,7 @@ enum AlarmStateMachine {
     // MARK: - Helpers
 
     /// Post-disarm branch logic. Priority is behavior-critical (R-4.3):
-    /// wake-check > override-bridge > repeating > deleteAfterUse > kept.
+    /// wake-check > override-bridge > fully disabled > repeating > deleteAfterUse > kept.
     private static func completeDisarmChallenge(
         alarmKitID akID: UUID,
         alarm: AlarmDefinition,
@@ -284,6 +284,16 @@ enum AlarmStateMachine {
             let remainingBridgeIDs = Set(override.bridgeAlarmIDs).subtracting([akID])
             return TransitionResult(
                 phase: .overrideActive(bridgeAlarmIDs: remainingBridgeIDs),
+                effects: [
+                    .cancelAlarmKit(ids: [akID]),
+                    .persist(bookkept(alarm, now: now, lifecycleState: .scheduled)),
+                ]
+            )
+        }
+
+        if alarm.isFullyDisabled {
+            return TransitionResult(
+                phase: .idle,
                 effects: [
                     .cancelAlarmKit(ids: [akID]),
                     .persist(bookkept(alarm, now: now, lifecycleState: .scheduled)),

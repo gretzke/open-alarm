@@ -350,6 +350,40 @@ final class AlarmStateMachineTests: XCTestCase {
         XCTAssertEqual(result.phase, .awaitingWakeCheck)
     }
 
+    func testChallengeCompletedDisabledRepeatingStaysIdle() {
+        var alarm = makeAlarm(repeatDays: [.monday], deleteAfterUse: false, snoozeCount: 2)
+        alarm.isEnabled = false
+        let result = transition(
+            .awaitingDisarmChallenge(alarmKitID: alarm.id),
+            .challengeCompleted(alarmKitID: alarm.id),
+            alarm: alarm
+        )
+
+        XCTAssertEqual(result.phase, .idle)
+        XCTAssertEqual(result.effects, [
+            .cancelAlarmKit(ids: [alarm.id]),
+            .persist(bookkept(alarm, lifecycleState: .scheduled)),
+        ])
+    }
+
+    func testChallengeCompletedDisabledOneShotStaysIdle() {
+        for deleteAfterUse in [true, false] {
+            var alarm = makeAlarm(deleteAfterUse: deleteAfterUse, snoozeCount: 1)
+            alarm.isEnabled = false
+            let result = transition(
+                .awaitingDisarmChallenge(alarmKitID: alarm.id),
+                .challengeCompleted(alarmKitID: alarm.id),
+                alarm: alarm
+            )
+
+            XCTAssertEqual(result.phase, .idle)
+            XCTAssertEqual(result.effects, [
+                .cancelAlarmKit(ids: [alarm.id]),
+                .persist(bookkept(alarm, lifecycleState: .scheduled)),
+            ])
+        }
+    }
+
     func testChallengeCompletedRepeatingEmitsPersistThenSchedule() {
         let alarm = makeAlarm(repeatDays: [.monday, .wednesday, .friday], deleteAfterUse: false, snoozeCount: 2)
         let result = transition(

@@ -257,6 +257,49 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         XCTAssertEqual(persistence.loadWakeCheckSessions()[o.id]?.cycle, 2)
         guard case .wakeCheckBackup = manager.requests[o.id] else { return XCTFail("Missing backup") }
     }
+
+    func testDisabledRepeatingAlarmStaysOffAfterBackupTasksAndReopen() async throws {
+        let o = try await checking(.repeating)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: false)
+        var settings = o.store.defaultSharedSettings
+        settings.wakeUpCheckEnabled = false
+        o.store.updateDefaultSharedSettings(settings)
+        await o.store.settingsRescheduleTask?.value
+        try await stopBackup(o)
+        await o.store.completeDisarmChallenge(for: o.id)
+        XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
+        XCTAssertEqual(persistence.loadUserAlarms().first?.isEnabled, false)
+        XCTAssertEqual(o.store.runtimePhases[o.id], .idle)
+        XCTAssertTrue(manager.requests.isEmpty)
+        await o.store.handleAppOpened()
+        XCTAssertEqual(o.store.alarms.first?.isEnabled, false)
+        XCTAssertEqual(o.store.runtimePhases[o.id], .idle)
+        XCTAssertTrue(manager.requests.isEmpty)
+    }
+
+    func testDisabledRepeatingAlarmWithCheckOnStartsCycleTwo() async throws {
+        let o = try await checking(.repeating)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: false)
+        try await stopBackup(o)
+        await o.store.completeDisarmChallenge(for: o.id)
+        XCTAssertEqual(o.store.alarms.first?.isEnabled, false)
+        XCTAssertEqual(o.store.wakeCheckSessions[o.id]?.cycle, 2)
+        guard case .wakeCheckBackup = manager.requests[o.id] else { return XCTFail("Missing backup") }
+    }
+
+    func testSkipNextKeepsBridgesAfterBackupTasks() async throws {
+        let o = try await checkWithDefaultsOff(.repeating)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: true)
+        let bridges = try XCTUnwrap(o.store.alarms.first?.activeOverride?.bridgeAlarmIDs)
+        XCTAssertEqual(bridges.count, SchedulingConstants.bridgeWindowSize)
+        try await stopBackup(o)
+        await o.store.completeDisarmChallenge(for: o.id)
+        XCTAssertEqual(o.store.alarms.first?.isSkippingNext, true)
+        XCTAssertEqual(Set(manager.requests.keys), Set(bridges))
+        await o.store.handleAppOpened()
+        XCTAssertEqual(o.store.runtimePhases[o.id], .overrideActive(bridgeAlarmIDs: Set(bridges)))
+        XCTAssertEqual(Set(manager.requests.keys), Set(bridges))
+    }
 }
 
 extension FinishedWakeCheckSessionTests {
