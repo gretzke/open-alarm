@@ -108,7 +108,7 @@ final class AlarmStore: ObservableObject {
     private let alertReferenceStore: AlertReferenceStore
     private let wakeCheckNotificationService: any WakeUpCheckNotificationServicing
     private var alarmUpdatesTask: Task<Void, Never>?
-    private var settingsRescheduleTask: Task<Void, Never>?
+    private(set) var settingsRescheduleTask: Task<Void, Never>?
     private var wakeCheckConfirmationObserver: Any?
     private var disarmChallengeObserver: Any?
     private var protectedDataAvailableObserver: Any?
