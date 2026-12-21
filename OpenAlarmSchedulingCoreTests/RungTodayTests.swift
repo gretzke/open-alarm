@@ -74,6 +74,15 @@ final class RungTodayTests: ActiveOccurrenceTestCase {
         try assertNext(o, days: 1, weekly: false)
     }
 
+    func testWidgetIncludesScheduledParentAfterFailedCancellation() async throws {
+        let o = try await completed()
+        manager.failCancelIDs.insert(o.id)
+        try await edit(o)
+        let snapshot = try persistence.widgetSnapshot(registrations: manager.alarms, now: .now)
+        XCTAssertEqual(snapshot.rings.count, 6)
+        XCTAssertEqual(snapshot.rows.first?.state, .mismatch)
+    }
+
     func testOpenRepairsWeeklyParentOnlyWithFutureBridge() async throws {
         for hasBridges in [false, true] {
             let o = try await today()
