@@ -691,3 +691,39 @@ extension StopWithoutAppTests {
         }
     }
 }
+
+extension StopWithoutAppTests {
+    func testRound3BridgeCancelFailureDuringSnooze() async throws {
+        let o = try await prepare(.modified, age: 300)
+        try await ring(o, observed: false)
+        try await snooze(o, observed: false)
+        let nextID = try XCTUnwrap(o.alarm.activeOverride?.bridgeAlarmIDs[1])
+        let next = try XCTUnwrap(references.reference(alarmKitID: nextID)).expectedFireDate
+        manager.failCancelIDs = [nextID]
+        try await changeSettings(o)
+        manager.failCancelIDs = []
+        let regs = try manager.alarms
+        XCTAssertEqual(regs.filter { $0.schedule == .fixed(next) }.map(\.id), [nextID])
+        let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+        XCTAssertTrue(saved.activeOverride?.bridgeAlarmIDs.contains(nextID) == true)
+        o.store.deleteAlarm(saved)
+        XCTAssertTrue(manager.requests.isEmpty, "orphan \(manager.requests.keys)")
+    }
+
+    func testBridgeReplacementWhileReadsFail() async throws {
+        let o = try await prepare(.modified, age: -3600)
+        let dates = Set(try manager.alarms.compactMap { registration -> Date? in
+            if case .fixed(let date) = registration.schedule { return date }
+            return nil
+        })
+        manager.failRead = true
+        try await changeSettings(o)
+        manager.failRead = false
+        let live = try manager.alarms
+        let saved = try XCTUnwrap(persistence.loadUserAlarms().first?.activeOverride)
+        XCTAssertEqual(Set(live.map(\.id)), Set(saved.bridgeAlarmIDs))
+        for date in dates {
+            XCTAssertEqual(live.filter { $0.schedule == .fixed(date) }.count, 1)
+        }
+    }
+}

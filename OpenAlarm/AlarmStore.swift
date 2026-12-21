@@ -1635,10 +1635,13 @@ final class AlarmStore: ObservableObject {
                 owner = after
                 let claimed = old.map { persistence.loadPendingDisarmAlarmIDs().contains($0)
                     || alertReferenceStore.reference(alarmKitID: $0)?.isSnooze == true } ?? false
-                if written && !claimed { slots[position] = id }
+                if written, !claimed, old.map({ cancelAuxiliaryRegistration(id: $0, replacingBridge: true) }) ?? true {
+                    slots[position] = id
+                } else {
+                    _ = cancelAuxiliaryRegistration(id: id)
+                }
                 alarms[owner].activeOverride?.bridgeAlarmIDs = retained + slots.compactMap { $0 }
                 saveAlarms()
-                if let discard = written && !claimed ? old : id { cancelReplacedBridges([discard]) }
             }
             rebuildRuntimePhases()
         } else {
@@ -2263,24 +2266,18 @@ final class AlarmStore: ObservableObject {
         wakeCheckSessions[alarmID]?.cycle == cycle
     }
 
-    private func cancelAuxiliaryRegistration(id: UUID) -> Bool {
-        // stop() throws for registrations that are not alerting, and cancel()
-        // throws for ids already removed — neither throw proves the
-        // registration survived. Success is judged by the runtime read; a
-        // failed read counts as retained so the sweep keeps ownership.
-        func attempt() {
+    private func cancelAuxiliaryRegistration(id: UUID, replacingBridge: Bool = false) -> Bool {
+        func attempt() -> Bool {
             try? alarmManager.stop(id: id)
-            try? alarmManager.cancelAndRefreshWidget(id: id)
-        }
-        func isRemoved() -> Bool {
-            guard let runtime = try? alarmManager.alarms else { return false }
+            let cancelled: Void? = try? alarmManager.cancelAndRefreshWidget(id: id)
+            guard let runtime = try? alarmManager.alarms else {
+                // Dropping the replacement after a successful cancel would lose both bridges.
+                // Backstops keep their slot until a read confirms removal.
+                return replacingBridge && cancelled != nil
+            }
             return !runtime.contains { $0.id == id }
         }
-
-        attempt()
-        if isRemoved() { return true }
-        attempt()
-        return isRemoved()
+        return attempt() || attempt()
     }
 
     private func compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: UUID, notificationID: String) {
