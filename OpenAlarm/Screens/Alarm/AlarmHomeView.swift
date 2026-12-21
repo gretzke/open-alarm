@@ -70,7 +70,7 @@ struct AlarmHomeView: View {
 
     private var napSection: some View {
         Section {
-            if let nap = alarmStore.activeNap, nap.remainingSeconds(referenceDate: now) > 0 || nap.isPaused {
+            if let nap = alarmStore.runningNap(now: now) {
                 ActiveNapRowView(
                     nap: nap,
                     now: now,

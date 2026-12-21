@@ -80,6 +80,29 @@ final class AlarmStore: ObservableObject {
         alarms.first { $0.isNap }
     }
 
+    func runningNap(now: Date) -> UserAlarm? {
+        guard let nap = activeNap, nap.remainingSeconds(referenceDate: now) > 0 || nap.isPaused else { return nil }
+        return nap
+    }
+
+    func isNapInUse(now: Date) -> Bool {
+        runningNap(now: now) != nil || activeNap.map { wakeCheckSessions[$0.id] != nil } == true
+    }
+
+    func isWakeFlowActive(now: Date) -> Bool {
+        if disarmPresentation != nil || wakeUpCheckConfirmationPresentation != nil { return true }
+        // A wake check can mask a ringing backup or bridge in the rebuilt phases.
+        if remoteStates.values.contains(.alerting) { return true }
+        for phase in runtimePhases.values {
+            switch phase {
+            case .alerting, .awaitingDisarmChallenge: return true
+            default: continue
+            }
+        }
+        return !persistence.loadPendingDisarmAlarmIDs().isEmpty
+            || wakeCheckSessions.values.contains { $0.checkAt <= now && now < $0.deadlineAt }
+    }
+
     var regularAlarms: [UserAlarm] {
         regularAlarmPresentations.map(\.alarm)
     }

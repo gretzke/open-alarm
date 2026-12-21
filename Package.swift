@@ -47,6 +47,7 @@ let package = Package(
                 "Screens/Tasks/ForceCloseAlarmManager.swift",
                 "Screens/Tasks/TaskDescriptor.swift",
                 "Screens/Tasks/TaskModels.swift",
+                "Shared/AppRoute.swift",
                 "Shared/BackstopSlotStore.swift",
                 "Shared/LastRingtoneStore.swift",
                 "Shared/IntentDiagnostics.swift",
