@@ -811,7 +811,7 @@ final class AlarmStore: ObservableObject {
         }
 
         // Skip-next: only for repeating alarms
-        if !enabled, skipNext, alarm.isRepeating {
+        if !enabled, skipNext {
             await activateOverride(at: index, modifiedTime: nil, widgetSkip: widgetSkip, now: now)
             return
         }

@@ -58,6 +58,32 @@ extension AlarmUpdateTests {
         XCTAssertEqual(stored.armedEditDate, date)
     }
 
+    func testStoreChangesCoverEveryStoredField() {
+        let original = makeAlarm(.kept)
+        // A new field must also be merged in applyChanges.
+        XCTAssertEqual(Set(Mirror(reflecting: original).children.compactMap(\.label)), [
+            "id", "name", "trigger", "recurrence", "type", "deleteAfterUse", "settingsMode", "createdAt", "updatedAt",
+            "isEnabled", "snoozeCount", "changedWhileRunning", "armedEditDate", "lifecycleState",
+            "nextTriggerOverrideDate", "activeOverride"
+        ])
+        let edited = UserAlarm(
+            id: original.id, name: "Edited", trigger: .time(hour: 4, minute: 5), recurrence: .weekly([.monday]),
+            type: .tryOut, deleteAfterUse: !original.deleteAfterUse, settingsMode: .custom(.featureDefaults),
+            nextTriggerOverrideDate: .distantFuture, isEnabled: !original.isEnabled,
+            activeOverride: .init(kind: .skipNext, bridgeAlarmIDs: [UUID()], restoreAnchorDate: .distantFuture)
+        )
+        var changed = edited
+        changed.createdAt = original.createdAt
+        changed.updatedAt = .distantFuture
+        changed.snoozeCount = 2
+        changed.changedWhileRunning = true
+        changed.armedEditDate = .distantFuture
+        changed.lifecycleState = .awaitingWakeCheck
+        var stored = original
+        stored.applyChanges(from: original, to: changed)
+        XCTAssertEqual(stored, changed)
+    }
+
     func testStopAndWidgetKeepBothChangesAcrossEitherSuspendedWrite() async throws {
         for widgetFirst in [false, true] {
             manager.resetRegistrations()
