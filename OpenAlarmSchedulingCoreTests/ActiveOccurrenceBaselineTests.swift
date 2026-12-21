@@ -201,39 +201,4 @@ final class ActiveOccurrenceBaselineTests: ActiveOccurrenceTestCase {
             }
         }
     }
-
-    // Pin the original replacement until the repeating alarm fix.
-    func testRepeatingDefaultsReplaceCurrentOccurrence() async throws {
-        for kind in [AlarmKind.repeating, .modified] {
-            for snoozed in [false, true] {
-                let occurrence = try await prepare(kind)
-                let id = occurrence.id
-                try await ring(occurrence)
-                if snoozed { try await snooze(occurrence) }
-                let start = manager.calls.count
-                try await changeSettings(occurrence)
-                let calls = Array(manager.calls.dropFirst(start))
-                XCTAssertFalse(manager.alerting.contains(id))
-                if let old = occurrence.alarm.activeOverride?.bridgeAlarmIDs {
-                    let new = try XCTUnwrap(occurrence.store.alarms.first?.activeOverride?.bridgeAlarmIDs)
-                    XCTAssertTrue(Set(new).isDisjoint(with: old))
-                    XCTAssertEqual(calls.count, old.count * 2 + new.count)
-                    for bridge in old {
-                        XCTAssertTrue(calls.contains(.stop(bridge)))
-                        XCTAssertTrue(calls.contains(.cancel(bridge)))
-                        XCTAssertNil(manager.requests[bridge])
-                    }
-                    for bridge in new {
-                        XCTAssertTrue(calls.contains(.schedule(bridge)))
-                        let date = try XCTUnwrap(references.reference(alarmKitID: bridge)?.expectedFireDate)
-                        assertRegistration(occurrence, schedule: .fixed(date), settings: effectiveDefaults(occurrence), id: bridge)
-                    }
-                } else {
-                    XCTAssertEqual(calls, [.stop(id), .cancel(id), .schedule(id)])
-                    assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm),
-                                       settings: effectiveDefaults(occurrence))
-                }
-            }
-        }
-    }
 }

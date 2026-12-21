@@ -1463,6 +1463,8 @@ final class AlarmStore: ObservableObject {
     /// Used when updating config on an already-active alarm.
     func forceRescheduleAlarm(_ alarm: UserAlarm) async {
         let hasWakeCheckSession = wakeCheckSessions[alarm.id] != nil
+        guard hasWakeCheckSession || !keepsRegistrationOnSettingsChange(alarm) else { return }
+
         let currentBridgeIDs = alarms.first(where: { $0.id == alarm.id })?.activeOverride?.bridgeAlarmIDs ?? []
         let bridgeIDsToCancel = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
             .union(currentBridgeIDs)
@@ -1515,8 +1517,6 @@ final class AlarmStore: ObservableObject {
                 )
             }
         } else if !hasWakeCheckSession {
-            guard alarm.isRepeating || !keepsRegistrationOnSettingsChange(alarm) else { return }
-
             try? alarmManager.stop(id: alarm.id)
             let replaced = cancelRegistration(id: alarm.id, reason: nil)
 
@@ -1897,14 +1897,16 @@ final class AlarmStore: ObservableObject {
     }
 
     private func keepsRegistrationOnSettingsChange(_ alarm: UserAlarm) -> Bool {
-        if hasDisarmInProgress(for: alarm) { return true }
+        if hasDisarmInProgress(for: alarm) { return !alarm.isRepeating }
         // SnoozeIntent can register the snooze before the store reloads it.
         if let saved = persistence.loadUserAlarms().first(where: { $0.id == alarm.id }),
            saved.snoozeCount > alarm.snoozeCount { return true }
         if case .alerting = runtimePhases[alarm.id] { return true }
         // A nap stores its snooze date as the trigger, so rescheduling keeps that time.
         let snoozeInFlight = alarm.snoozeCount > 0 && !alarm.isNap
-        return isRegistrationInFlight(alarm.id, snoozeInFlight: snoozeInFlight, now: .now)
+        let now = Date.now
+        let ids = alarm.activeOverride?.bridgeAlarmIDs ?? [alarm.id]
+        return ids.contains { isRegistrationInFlight($0, snoozeInFlight: snoozeInFlight, now: now) }
     }
 
     private func hasDisarmInProgress(for alarm: AlarmDefinition) -> Bool {
