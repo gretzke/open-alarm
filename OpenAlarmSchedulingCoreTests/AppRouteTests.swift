@@ -99,7 +99,7 @@ final class AppRouteStoreTests: ActiveOccurrenceTestCase {
             await store.handleAppOpened()
             if let request {
                 let denied = await store.shouldPresentWakeCheckPermissionDeniedPromptOnLaunch()
-                let context = AppRoutePolicy.currentContext(
+                let context = AppRoutePolicy.refreshedContext(
                     store: store, onboarding: onboarding, permissionPromptActive: denied, alreadyPresented: false
                 )
                 XCTAssertEqual(context.wakeFlowActive, blocked, file: file, line: line)
@@ -131,7 +131,7 @@ final class AppRouteStoreTests: ActiveOccurrenceTestCase {
         let denied = await store.shouldPresentWakeCheckPermissionDeniedPromptOnLaunch()
         XCTAssertEqual(store.notificationPermissionStatus, .authorized)
         XCTAssertEqual(onboarding.activeStep, .reusable(.notificationPermissionPrePrompt))
-        let context = AppRoutePolicy.currentContext(
+        let context = AppRoutePolicy.refreshedContext(
             store: store, onboarding: onboarding, permissionPromptActive: denied, alreadyPresented: false
         )
         XCTAssertFalse(onboarding.isPresentingOnboarding)
@@ -165,6 +165,17 @@ final class AppRouteStoreTests: ActiveOccurrenceTestCase {
         store.remoteStates[occurrence.id] = .alerting
         XCTAssertFalse(store.isWakeFlowActive(now: .now))
         await assertRoutesPreserveAppOpen(blocked: false)
+    }
+
+    func testRingingBackstopWithoutSlotOrParentBlocksBothRoutes() async throws {
+        let id = UUID()
+        try await manager.schedule(id: id, configuration: .forceClose(
+            makeAlarm(.kept), fireAt: .now, initialSettings, ringtoneID: nil
+        ))
+        manager.alerting.insert(id)
+        XCTAssertNil(BackstopSlotStore.parentID(forBackstop: id, defaults: defaults))
+        XCTAssertNil(launchStore().resolveParentAlarm(for: id))
+        await assertRoutesPreserveAppOpen(blocked: true)
     }
 
     func testBackstopThatStartsRingingAfterRefreshBlocksRoutes() async throws {

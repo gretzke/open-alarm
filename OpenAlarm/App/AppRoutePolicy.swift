@@ -14,7 +14,7 @@ enum AppRoutePolicy {
     }
 
     @MainActor
-    static func currentContext(
+    static func refreshedContext(
         store: AlarmStore, onboarding: OnboardingEngine, permissionPromptActive: Bool, alreadyPresented: Bool
     ) -> Context {
         // The permission status can change before SwiftUI delivers its onChange.

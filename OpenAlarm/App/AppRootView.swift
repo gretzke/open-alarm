@@ -218,7 +218,7 @@ struct AppRootView: View {
                 .first(where: { $0.activationState == .foregroundActive })?.keyWindow,
                   let root = window.rootViewController,
                   inbox.isCurrent(submittedAt) else { return }
-            let context = AppRoutePolicy.currentContext(
+            let context = AppRoutePolicy.refreshedContext(
                 store: alarmStore, onboarding: onboardingEngine,
                 permissionPromptActive: showWakeCheckPermissionDeniedPrompt,
                 alreadyPresented: root.presentedViewController != nil || destination != nil || presentingWakeFlow
