@@ -119,7 +119,9 @@ enum AlarmIntentLifecycle {
                 hour: hour, minute: minute, repeatDays: days, at: now, calendar: .autoupdatingCurrent
             )
         } else {
-            guard let reference = AlertReferenceStore(defaults: defaults).reference(alarmKitID: id),
+            // Backstops and check backups have their own IDs too. Only a bridge is a real ring.
+            guard alarm.activeOverride?.bridgeAlarmIDs.contains(id) == true,
+                  let reference = AlertReferenceStore(defaults: defaults).reference(alarmKitID: id),
                   reference.parentAlarmID == alarm.id, reference.isSnooze != true else { return }
             date = reference.expectedFireDate
         }

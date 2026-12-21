@@ -232,6 +232,16 @@ final class RungTodayTests: ActiveOccurrenceTestCase {
         }
     }
 
+    func testObservedBackstopDoesNotCount() async throws {
+        let o = try await today()
+        let backstop = UUID()
+        references.record(AlertReference(expectedFireDate: .now, ringtoneID: initialSettings.ringtoneID,
+                                         parentAlarmID: o.id), alarmKitID: backstop)
+        let entry = ScheduledAlarm(id: backstop, state: .alerting, schedule: .fixed(.now))
+        AlarmIntentLifecycle.recordRing(backstop, for: o.alarm, alarmManager: manager, defaults: defaults, registrations: [entry])
+        XCTAssertNil(LastRingStore.date(for: o.id, defaults: defaults))
+    }
+
     func testSevenToNineAfterEightAndMissedWednesday() throws {
         var zone = Calendar(identifier: .gregorian)
         zone.timeZone = .gmt
