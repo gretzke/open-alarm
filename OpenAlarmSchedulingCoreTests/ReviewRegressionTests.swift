@@ -13,7 +13,8 @@ final class ReviewRegressionTests: ActiveOccurrenceTestCase {
             try await snooze(o)
             XCTFail("Expected snooze to fail")
         } catch { XCTAssertEqual((error as NSError).code, 43) }
-        XCTAssertEqual(references.reference(alarmKitID: o.id), o.id == o.alarm.id ? nil : fired)
+        let repeatingBridge = o.id != o.alarm.id && persistence.loadUserAlarms().first?.isRepeating == true
+        XCTAssertEqual(references.reference(alarmKitID: o.id), repeatingBridge ? fired : nil)
     }
 
     private func changeNext(_ o: Occurrence, skip: Bool) async throws {
@@ -302,5 +303,50 @@ extension ReviewRegressionTests {
         await o.store.completeDisarmChallenge(for: o.id)
         XCTAssertEqual(o.store.wakeCheckSessions[o.id], session)
         XCTAssertEqual(manager.calls, calls)
+    }
+}
+
+extension ReviewRegressionTests {
+    func testReplacementConsumesOneTimeEditAfterFailedSnooze() async throws {
+        let o = try await prepare(.kept)
+        try await ring(o)
+        try await snooze(o)
+        var draft = AlarmDraft(alarm: o.alarm)
+        draft.time = .now.addingTimeInterval(7200)
+        try await o.store.updateAlarm(o.alarm, with: draft)
+        try await failSnooze(o)
+        try await changeSettings(o)
+        let edited = try XCTUnwrap(o.store.alarms.first)
+        XCTAssertFalse(edited.changedWhileRunning)
+        assertRegistration(o, schedule: .runtimeSchedule(for: edited), settings: effectiveDefaults(o))
+        try await ring(o)
+        try await stopForTasks(o)
+        await o.store.completeDisarmChallenge(for: o.id)
+        await o.store.confirmWakeUpCheck(for: o.id)
+        assertOutcome(.off, o.store, o.id)
+    }
+}
+
+extension ReviewRegressionTests {
+    func testRestoreConsumesOneTimeEditAfterFailedBridgeSnooze() async throws {
+        let o = try await prepare(.modified, age: 180)
+        try await ring(o)
+        try await snooze(o)
+        var draft = AlarmDraft(alarm: o.alarm)
+        draft.repeatDays = []
+        draft.time = .now.addingTimeInterval(7200)
+        try await o.store.updateAlarm(o.alarm, with: draft)
+        try await failSnooze(o)
+        await o.store.handleAppOpened()
+        let edited = try XCTUnwrap(o.store.alarms.first)
+        XCTAssertFalse(edited.changedWhileRunning)
+        XCTAssertNil(edited.activeOverride)
+        assertRegistration(o, schedule: .runtimeSchedule(for: edited), settings: initialSettings, id: edited.id)
+        let next = Occurrence(kind: .kept, alarm: edited, store: o.store)
+        try await ring(next)
+        try await stopForTasks(next)
+        await o.store.completeDisarmChallenge(for: edited.id)
+        await o.store.confirmWakeUpCheck(for: edited.id)
+        assertOutcome(.off, o.store, edited.id)
     }
 }

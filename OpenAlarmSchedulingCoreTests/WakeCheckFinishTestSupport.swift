@@ -413,7 +413,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         do {
             try await scheduleRegistration(alarm, id: id, schedule: .fixed(date), settings: settings, tone: tone)
         } catch {
-            if id != alarm.id, let fired {
+            if alarm.isRepeating, id != alarm.id, let fired {
                 references.record(fired, alarmKitID: id)
             } else {
                 references.clear(alarmKitID: id)

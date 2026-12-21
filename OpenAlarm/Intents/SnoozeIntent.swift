@@ -130,7 +130,7 @@ struct SnoozeIntent: LiveActivityIntent {
             _ = try await AlarmManager.shared.schedule(id: id, configuration: config)
             if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format()) }
         } catch {
-            if isBridgeAlarm, let fired {
+            if alarm.isRepeating, isBridgeAlarm, let fired {
                 AlertReferenceStore().record(fired, alarmKitID: id)
             } else {
                 AlertReferenceStore().clear(alarmKitID: id)
