@@ -256,3 +256,23 @@ extension ReviewRegressionTests {
         }
     }
 }
+
+extension ReviewRegressionTests {
+    func testFutureBridgesGetFreshSnoozeLimit() async throws {
+        let o = try await prepare(.repeating)
+        var settings = initialSettings
+        settings.maxSnoozes = 1
+        o.store.updateDefaultSharedSettings(settings)
+        await o.store.settingsRescheduleTask?.value
+        try await ring(o)
+        try await snooze(o)
+        try await changeNext(o, skip: false)
+        XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, 1)
+        for id in try XCTUnwrap(o.store.alarms.first?.activeOverride).bridgeAlarmIDs {
+            guard case .bridge(let alarm, _, _, let config, _) = manager.requests[id] else {
+                return XCTFail("Missing bridge")
+            }
+            XCTAssertTrue(config.canSnoozeAgain(currentCount: alarm.snoozeCount))
+        }
+    }
+}

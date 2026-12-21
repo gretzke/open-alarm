@@ -1721,7 +1721,8 @@ final class AlarmStore: ObservableObject {
 
     private func scheduleBridges(_ ids: [UUID], dates: [Date], parentID: UUID) async {
         for (id, date) in zip(ids, dates) {
-            guard let parent = alarms.first(where: { $0.id == parentID }) else { return }
+            guard var parent = alarms.first(where: { $0.id == parentID }) else { return }
+            parent.snoozeCount = 0
             let tone = nextRingtoneID(for: parent)
             let config = AlarmSchedulingRequest.makeBridgeConfiguration(
                 for: parent, bridgeID: id, schedule: .fixed(date),
