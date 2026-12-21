@@ -2256,7 +2256,7 @@ final class AlarmStore: ObservableObject {
         var cleaned = false
         for (id, session) in wakeCheckSessions where session.modifiedDuringSession {
             guard let index = alarms.firstIndex(where: { $0.id == id }) else { continue }
-            alarms[index].changedWhileRunning = true
+            if alarms[index].activeOverride == nil { alarms[index].changedWhileRunning = true }
             wakeCheckSessions[id]?.modifiedDuringSession = false
             cleaned = true
         }
