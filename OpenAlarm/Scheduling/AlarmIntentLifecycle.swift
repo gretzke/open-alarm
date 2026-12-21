@@ -372,10 +372,12 @@ extension AlarmIntentLifecycle {
             let tone = references.reference(alarmKitID: intentID)?.ringtoneID
                 ?? LastRingtoneStore.lastRingtoneID(forAlarm: parentID, defaults: defaults)
                 ?? alarm.resolvedSharedSettings(defaults: shared).ringtoneID
-            let request = AlarmSchedulingRequest.makeConfiguration(
-                for: alarm, schedule: .runtimeSchedule(for: alarm), defaultSharedSettings: shared,
-                ringtoneID: RingtoneCatalog.resolve(tone).id
-            )
+            let ringtoneID = RingtoneCatalog.resolve(tone).id
+            func registration(_ model: AlarmDefinition, _ settings: SharedAlarmSettings) -> AlarmSchedulingRequest {
+                .makeConfiguration(for: model, schedule: .runtimeSchedule(for: model),
+                                   defaultSharedSettings: settings, ringtoneID: ringtoneID)
+            }
+            let request = registration(alarm, shared)
             cancelForRestore(parentID, alarmManager: alarmManager, defaults: defaults)
             do {
                 try await alarmManager.schedule(id: parentID, configuration: request)
@@ -390,7 +392,8 @@ extension AlarmIntentLifecycle {
             let current = persistence.loadUserAlarms().first { $0.id == parentID }
             let stillPending = persistence.loadPendingDisarmAlarmIDs()
             let deadline = persistence.loadWakeCheckSessions()[parentID]?.deadlineAt
-            if current != alarm || persistence.loadDefaultSharedSettings() != shared
+            let reloaded = current.map { registration($0, persistence.loadDefaultSharedSettings()) }
+            if reloaded?.matchesParentRegistration(request) != true
                 || (!stillPending.contains(intentID) && !stillPending.contains(parentID))
                 || (deadline ?? .distantPast) > .now {
                 let repaired = await repairAfterStop?(parentID, defaults)

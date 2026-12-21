@@ -43,8 +43,9 @@ struct SnoozeIntent: LiveActivityIntent {
             ? (persistence.loadNapDefaultSharedSettings() ?? defaultSharedSettings)
             : defaultSharedSettings
         let settings = alarm.resolvedSharedSettings(defaults: effectiveDefaults)
+        let fired = AlertReferenceStore().reference(alarmKitID: id)
         let ringtoneID = RingtoneCatalog.resolve(
-            AlertReferenceStore().reference(alarmKitID: id)?.ringtoneID
+            fired?.ringtoneID
                 ?? LastRingtoneStore.lastRingtoneID(forAlarm: alarm.id)
                 ?? settings.ringtoneID
         ).id
@@ -124,7 +125,11 @@ struct SnoozeIntent: LiveActivityIntent {
             _ = try await AlarmManager.shared.schedule(id: id, configuration: config)
             if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format()) }
         } catch {
-            AlertReferenceStore().clear(alarmKitID: id)
+            if isBridgeAlarm, let fired {
+                AlertReferenceStore().record(fired, alarmKitID: id)
+            } else {
+                AlertReferenceStore().clear(alarmKitID: id)
+            }
             if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format(), error: error) }
             if alarm.isRepeating {
                 await AlarmIntentLifecycle.routeLimitReachedToDisarm(

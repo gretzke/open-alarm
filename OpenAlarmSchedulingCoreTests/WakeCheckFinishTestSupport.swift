@@ -375,8 +375,9 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         var alarm = alarms[index]
         let settings = effectiveDefaults(occurrence)
         let resolved = alarm.resolvedSharedSettings(defaults: settings)
+        let fired = references.reference(alarmKitID: id)
         let tone = RingtoneCatalog.resolve(
-            references.reference(alarmKitID: id)?.ringtoneID
+            fired?.ringtoneID
                 ?? LastRingtoneStore.lastRingtoneID(forAlarm: alarm.id, defaults: defaults)
                 ?? resolved.ringtoneID
         ).id
@@ -405,7 +406,11 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         do {
             try await scheduleRegistration(alarm, id: id, schedule: .fixed(date), settings: settings, tone: tone)
         } catch {
-            references.clear(alarmKitID: id)
+            if id != alarm.id, let fired {
+                references.record(fired, alarmKitID: id)
+            } else {
+                references.clear(alarmKitID: id)
+            }
             if alarm.isRepeating {
                 await AlarmIntentLifecycle.routeLimitReachedToDisarm(
                     intentID: id, alarms: persistence.loadUserAlarms(), persistence: persistence,

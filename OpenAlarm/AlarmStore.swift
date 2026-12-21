@@ -1095,8 +1095,10 @@ final class AlarmStore: ObservableObject {
         saveGraceAppliedIDs(graceApplied)
 
         wakeCheckNotificationService.cancelNotification(id: session.notificationID)
-        let keepWeekly = disarmPresentation?.id == alarmID
-            && (try? alarmManager.alarms.first { $0.id == alarmID }?.schedule) == .recurring
+        let keepWeekly = disarmPresentation?.id == alarmID && {
+            guard let registrations = try? alarmManager.alarms else { return true }
+            return registrations.first { $0.id == alarmID }?.schedule == .recurring
+        }()
         if !keepWeekly {
             try? alarmManager.stop(id: alarmID)
             cancelRegistration(id: alarmID, reason: reason)
@@ -1132,6 +1134,9 @@ final class AlarmStore: ObservableObject {
             resolvedSettings: settings
         )
         await apply(result, to: alarm, reason: "wake-check-ended")
+        if case .overrideActive = result.phase {
+            await restoreExhaustedOverride(for: alarmID, registrations: try? alarmManager.alarms)
+        }
     }
 
     /// Tracks which alarm IDs have already received a notification-tap grace
@@ -1481,55 +1486,98 @@ final class AlarmStore: ObservableObject {
             ringtoneID: ringtoneID,
             parentAlarmID: alarm.id
         )
-        try? await scheduleParent(
+        let written: Void? = try? await scheduleParent(
             id: alarmID, configuration: config, reason: "wake-check-backup", at: deadlineAt.ISO8601Format()
         )
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
         if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
-            await reconcileLateWrite(alarmID: alarmID, reason: "late-backup")
+            await reconcileLateWrite(alarmID: alarmID, reason: "late-backup", writeFailed: written == nil)
         }
     }
 
-    // Both the backup and Stop can finish writing after another operation has
-    // claimed the parent ID. The store owns corrections for both paths.
-    private func reconcileLateWrite(alarmID: UUID, reason: String) async {
-        func cancel() {
-            try? alarmManager.stop(id: alarmID)
-            cancelRegistration(id: alarmID, reason: reason)
-        }
-        cancel()
-        guard let alarm = alarms.first(where: { $0.id == alarmID }),
-              alarm.isEnabled || alarm.isSkippingNext else { return }
-        if let current = wakeCheckSessions[alarmID], current.deadlineAt > .now {
+    private func wantedRegistration(for id: UUID, previous: AlarmSchedulingRequest?) -> AlarmSchedulingRequest? {
+        guard let index = alarms.firstIndex(where: { $0.id == id }) else { return nil }
+        let alarm = alarms[index]
+        if let session = wakeCheckSessions[id], session.deadlineAt > .now {
             let settings = resolvedSettingsForAlarm(alarm)
-            let tone = currentRingtoneID(for: alarm, settings: settings, preferredID: current.ringtoneID)
-            let config = AlarmSchedulingRequest.makeWakeCheckBackupConfiguration(
-                for: alarm, deadlineAt: current.deadlineAt, resolvedSettings: settings, ringtoneID: tone
+            let tone = currentRingtoneID(for: alarm, settings: settings, preferredID: session.ringtoneID)
+            return .makeWakeCheckBackupConfiguration(
+                for: alarm, deadlineAt: session.deadlineAt, resolvedSettings: settings, ringtoneID: tone
             )
-            recordAlertReference(
-                alarmKitID: alarmID, expectedFireDate: current.deadlineAt, ringtoneID: tone, parentAlarmID: alarmID
-            )
-            for _ in 0..<2 {
-                do {
-                    try await scheduleParent(
-                        id: alarmID, configuration: config, reason: reason, at: current.deadlineAt.ISO8601Format()
-                    )
-                    break
-                } catch {
-                    guard wakeCheckSessions[alarmID] == current, isEnabledOrSkipping(alarmID) else { return }
-                    cancel()
-                }
-            }
-        } else if alarm.activeOverride != nil {
-            await restoreExhaustedOverride(for: alarmID, registrations: try? alarmManager.alarms)
-        } else {
-            await scheduleAlarm(alarm, reason: reason)
         }
-        if !isEnabledOrSkipping(alarmID) {
-            cancel()
-            if !alarms.contains(where: { $0.id == alarmID }) {
-                LastRingtoneStore.clear(forAlarm: alarmID, defaults: defaults)
-                alertReferenceStore.clear(alarmKitID: alarmID)
+        if let override = alarm.activeOverride {
+            guard override.isExhausted(at: .now, registrations: try? alarmManager.alarms, fireDate: {
+                alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate
+            }) else { return nil }
+            retireOverride(at: index)
+            for bridge in override.bridgeAlarmIDs {
+                try? alarmManager.stop(id: bridge)
+                cancelRegistration(id: bridge, reason: nil)
+            }
+        }
+        let current = alarms[index]
+        guard current.isEnabled else { return nil }
+        let schedule = AlarmSchedule.runtimeSchedule(for: current)
+        if let previous, case .primary(_, _, _, _, let tone?) = previous {
+            let request = makeConfiguration(for: current, schedule: schedule, ringtoneID: tone)
+            if request.matchesParentRegistration(previous) { return request }
+        }
+        return makeConfiguration(for: current, schedule: schedule, ringtoneID: nextRingtoneID(for: current))
+    }
+
+    private func writeRegistration(_ request: AlarmSchedulingRequest, id: UUID, reason: String) async -> Bool {
+        let at: String
+        switch request {
+        case .primary(let alarm, _, _, _, let tone?):
+            recordAlertReference(alarmKitID: id, for: alarm, parentAlarmID: id, ringtoneID: tone)
+            at = alarm.trigger.diagnosticTime
+        case .wakeCheckBackup(_, let deadline, _, let tone?):
+            recordAlertReference(alarmKitID: id, expectedFireDate: deadline, ringtoneID: tone, parentAlarmID: id)
+            at = deadline.ISO8601Format()
+        default:
+            return false
+        }
+        do {
+            try await scheduleParent(id: id, configuration: request, reason: reason, at: at)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // Stop and the backup both reuse the parent ID. Completion can claim it
+    // during any write, including the write that repairs an earlier race.
+    private func reconcileLateWrite(alarmID id: UUID, reason: String, writeFailed: Bool = false) async {
+        var wanted = wantedRegistration(for: id, previous: nil)
+        var failed = writeFailed
+        for _ in 0..<3 {
+            guard let request = wanted else { break }
+            if failed {
+                // A duplicate-ID rejection leaves the concurrent write intact.
+                // Retry only in a slot that is still empty, without canceling it.
+                guard let entries = try? alarmManager.alarms, !entries.contains(where: { $0.id == id }) else { return }
+            } else {
+                if case .wakeCheckBackup(_, let deadline, _, _) = request,
+                   (try? alarmManager.alarms.first { $0.id == id }?.schedule) == .fixed(deadline) { return }
+                try? alarmManager.stop(id: id)
+                cancelRegistration(id: id, reason: reason)
+            }
+
+            failed = !(await writeRegistration(request, id: id, reason: reason))
+            wanted = wantedRegistration(for: id, previous: request)
+            if !failed, wanted?.matchesParentRegistration(request) == true {
+                if case .primary(_, _, _, _, let tone?) = request {
+                    persistLastScheduledRingtoneID(tone, for: id)
+                }
+                return
+            }
+        }
+        if wanted == nil {
+            try? alarmManager.stop(id: id)
+            cancelRegistration(id: id, reason: reason)
+            if !alarms.contains(where: { $0.id == id }) {
+                alertReferenceStore.clear(alarmKitID: id)
+                LastRingtoneStore.clear(forAlarm: id, defaults: defaults)
             }
         }
     }
@@ -2255,18 +2303,25 @@ final class AlarmStore: ObservableObject {
         await restoreOverride(at: index, alarm: alarms[index], override: override)
     }
 
-    private func restoreOverride(at index: Int, alarm: UserAlarm, override: OverrideState) async {
-        // Clear the override first so scheduleAlarm accepts the regular registration.
+    private func retireOverride(at index: Int) {
+        let alarm = alarms[index]
         alarms[index].activeOverride = nil
         alarms[index].nextTriggerOverrideDate = nil
         if alarm.isSkippingNext {
             alarms[index].isEnabled = true
         }
-        alarms[index].lifecycleState = .scheduled
+        if case .awaitingDisarmChallenge = runtimePhases[alarm.id] {
+            alarms[index].lifecycleState = .awaitingDisarmChallenge
+        } else {
+            alarms[index].lifecycleState = .scheduled
+        }
         alarms[index].snoozeCount = 0
         alarms[index].updatedAt = .now
         saveAlarms()
+    }
 
+    private func restoreOverride(at index: Int, alarm: UserAlarm, override: OverrideState) async {
+        retireOverride(at: index)
         // Cancels remaining bridges and re-registers the canonical schedule.
         await process(
             event: .overrideRestored(bridgeAlarmIDs: Set(override.bridgeAlarmIDs)),

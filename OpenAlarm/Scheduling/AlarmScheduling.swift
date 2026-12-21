@@ -49,6 +49,25 @@ enum AlarmSchedulingRequest: Sendable {
     case wakeCheckBackup(AlarmDefinition, deadlineAt: Date, SharedAlarmSettings, ringtoneID: String?)
     case forceClose(AlarmDefinition, fireAt: Date, SharedAlarmSettings, ringtoneID: String?)
 
+    // Opening the challenge updates bookkeeping without changing the next ring.
+    func matchesParentRegistration(_ other: Self) -> Bool {
+        func sameAlarm(_ lhs: AlarmDefinition, _ rhs: AlarmDefinition) -> Bool {
+            var copy = lhs
+            copy.lifecycleState = rhs.lifecycleState
+            copy.updatedAt = rhs.updatedAt
+            copy.snoozeCount = rhs.snoozeCount
+            return copy == rhs
+        }
+        switch (self, other) {
+        case let (.primary(a, schedule, defaults, disabled, tone), .primary(b, next, settings, force, sound)):
+            return schedule == next && defaults == settings && disabled == force && tone == sound && sameAlarm(a, b)
+        case let (.wakeCheckBackup(a, date, settings, tone), .wakeCheckBackup(b, next, updated, sound)):
+            return date == next && settings == updated && tone == sound && sameAlarm(a, b)
+        default:
+            return false
+        }
+    }
+
     static func makeConfiguration(
         for alarm: AlarmDefinition,
         schedule: AlarmSchedule,

@@ -214,3 +214,169 @@ extension StopWithoutAppTests {
         assertWeekly(o.alarm, "failed final bridge snooze")
     }
 }
+
+extension StopWithoutAppTests {
+    private enum DuringWrite: CaseIterable {
+        case complete, check, checkWhileOff, off, delete, skip, modify
+    }
+
+    func testChangesDuringStopAndRepair() async throws {
+        tasks = true
+        for strict in [false, true] {
+            manager.rejectDuplicateID = strict
+            for repair in [false, true] {
+                for action in DuringWrite.allCases {
+                    check = action == .check || action == .checkWhileOff
+                    let o = try await readyToStop()
+                    let id = o.id
+                    let store = o.store
+                    let label = "\(action) repair=\(repair) strict=\(strict)"
+                    var first = true
+                    var afterCompletion: Int?
+                    manager.beforeWrite = { [unowned self] written in
+                        guard written == id else { return }
+                        if first && repair {
+                            first = false
+                            // A new name requires a fresh configuration without a competing write.
+                            var edited = try XCTUnwrap(persistence.loadUserAlarms().first)
+                            edited.name = "Changed"
+                            persistence.saveUserAlarms([edited])
+                            return
+                        }
+                        manager.beforeWrite = nil
+                        visible = true
+                        await store.handleAppOpened()
+                        XCTAssertEqual(store.disarmPresentation?.id, id, label)
+                        let alarm = try XCTUnwrap(store.alarms.first)
+                        switch action {
+                        case .complete, .check, .checkWhileOff:
+                            await store.completeDisarmChallenge(for: id)
+                            if action == .checkWhileOff {
+                                try await store.setAlarmEnabled(alarm, enabled: false)
+                                manager.failRead = strict
+                            }
+                            afterCompletion = manager.calls.count
+                        case .off, .skip:
+                            try await store.setAlarmEnabled(alarm, enabled: false, skipNext: action == .skip)
+                        case .delete:
+                            store.deleteAlarm(alarm)
+                        case .modify:
+                            var draft = AlarmDraft(alarm: alarm)
+                            draft.time = .now.addingTimeInterval(7200)
+                            try await store.updateNextAlarmOccurrence(alarm, with: draft)
+                        }
+                    }
+                    try await performStopIntent(id)
+                    XCTAssertNil(manager.beforeWrite, label)
+                    if strict, let start = afterCompletion {
+                        XCTAssertFalse(manager.calls.dropFirst(start).contains(.cancel(id)), label)
+                        XCTAssertFalse(manager.calls.dropFirst(start).contains(.schedule(id)), label)
+                    }
+                    switch action {
+                    case .complete:
+                        assertWeekly(o.alarm, label)
+                    case .check, .checkWhileOff:
+                        try assertBackup(id)
+                    case .off, .delete:
+                        XCTAssertNil(manager.requests[id], label)
+                    case .skip, .modify:
+                        let plan = try XCTUnwrap(store.alarms.first?.activeOverride, label)
+                        XCTAssertEqual(plan.kind, action == .skip ? .skipNext : .modifyNext, label)
+                        XCTAssertEqual(Set(manager.requests.keys), Set(plan.bridgeAlarmIDs).union([try backstop(for: id)]), label)
+                    }
+                }
+            }
+        }
+    }
+
+    func testVisibleChallengePreservesToneWithOneWrite() async throws {
+        tasks = true
+        shuffle = true
+        let o = try await readyToStop()
+        let tone = try XCTUnwrap(references.reference(alarmKitID: o.id)?.ringtoneID)
+        LastRingtoneStore.set(tone, forAlarm: o.id, defaults: defaults)
+        manager.beforeWrite = { [unowned self] id in
+            guard id == o.id else { return }
+            manager.beforeWrite = nil
+            let store = await openChallenge(id)
+            XCTAssertEqual(store.disarmPresentation?.ringtone.id, tone)
+        }
+        let start = manager.calls.count
+        try await performStopIntent(o.id)
+        XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .schedule(o.id) }.count, 1)
+        assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings, tone: tone)
+    }
+
+    func testOlderOverrideSavePreservesOpenChallengePhase() async throws {
+        tasks = true
+        check = true
+        let o = try await readyToStop(lastBridge: true)
+        let parent = o.alarm.id
+        var stale: [UserAlarm] = []
+        manager.beforeWrite = { [unowned self] written in
+            if written != parent {
+                _ = await openChallenge(parent)
+                stale = persistence.loadUserAlarms()
+            } else {
+                manager.beforeWrite = nil
+                persistence.saveUserAlarms(stale)
+            }
+        }
+        try await performStopIntent(o.id)
+        let store = try XCTUnwrap(activeStore)
+        XCTAssertEqual(store.runtimePhases[parent], .awaitingDisarmChallenge(alarmKitID: o.id))
+        XCTAssertEqual(store.alarms.first?.lifecycleState, .awaitingDisarmChallenge)
+        XCTAssertNil(store.alarms.first?.activeOverride)
+        await store.completeDisarmChallenge(for: parent)
+        try assertBackup(parent)
+    }
+
+    func testFailedBridgeSnoozeKeepsOriginalReferenceAndTone() async throws {
+        tasks = true
+        shuffle = true
+        let o = try await prepare(.modified)
+        let tone = try XCTUnwrap(initialSettings.ringtoneIDs.first { $0 != initialSettings.ringtoneID })
+        let fired = AlertReference(expectedFireDate: .now.addingTimeInterval(-15), ringtoneID: tone, parentAlarmID: o.alarm.id)
+        references.record(fired, alarmKitID: o.id)
+        try await ring(o, observed: false)
+        manager.failScheduleID = o.id
+        do {
+            try await snooze(o, observed: false)
+            XCTFail("Expected failure")
+        } catch { XCTAssertEqual((error as NSError).code, 43) }
+        XCTAssertEqual(references.reference(alarmKitID: o.id), fired)
+        let store = await openChallenge(o.alarm.id)
+        XCTAssertEqual(store.disarmPresentation?.ringtone.id, tone)
+        let slot = try backstop(for: o.alarm.id)
+        guard case .forceClose(_, _, _, let actual) = manager.requests[slot] else { return XCTFail() }
+        XCTAssertEqual(actual, tone)
+    }
+
+    func testConfirmWithOpenTasksAndFailedReadKeepsWeekly() async throws {
+        let o = try await ringingBackup()
+        try await performStopIntent(o.id)
+        let store = await openChallenge(o.id)
+        manager.failRead = true
+        await store.confirmWakeUpCheck(for: o.id)
+        XCTAssertTrue(store.wakeCheckSessions.isEmpty)
+        assertWeekly(o.alarm, "failed read", backstop: try backstop(for: o.id))
+    }
+
+    func testConfirmAfterLastBridgeCompletionDuringBackstop() async throws {
+        tasks = true
+        check = true
+        let o = try await readyToStop(lastBridge: true)
+        let parent = o.alarm.id
+        manager.beforeWrite = { [unowned self] _ in
+            manager.beforeWrite = nil
+            let store = await openChallenge(parent)
+            await store.completeDisarmChallenge(for: parent)
+        }
+        try await performStopIntent(o.id)
+        try assertBackup(parent)
+        let store = try XCTUnwrap(activeStore)
+        await store.confirmWakeUpCheck(for: parent)
+        XCTAssertNil(persistence.loadUserAlarms().first?.activeOverride)
+        assertWeekly(o.alarm, "confirmed without reopening")
+    }
+}
