@@ -149,6 +149,9 @@ final class AlarmStore: ObservableObject {
     private var protectedDataAvailableObserver: Any?
     private var iCloudSettingsObserver: Any?
     private var isProcessingPendingDisarms = false
+    private var loggedBlockedDisarm = false
+    private var loggedBlockedConfirmation = false
+    private var loggedBlockedDueCheck = false
     /// Pending delayed wake-check-UI presentation; replaced (not stacked) when
     /// processPendingWakeCheckConfirmations reschedules itself.
     private var pendingWakeCheckUITask: Task<Void, Never>?
@@ -1165,9 +1168,13 @@ final class AlarmStore: ObservableObject {
 
         // Never present challenge covers from a process the user cannot see.
         guard isInteractivelyVisible else {
-            IntentDiagnostics.log("AlarmStore disarm presentation blocked interactiveVisible=false")
+            if !loggedBlockedDisarm, !persistence.loadPendingDisarmAlarmIDs().isEmpty {
+                loggedBlockedDisarm = true
+                IntentDiagnostics.log("AlarmStore disarm presentation blocked interactiveVisible=false", defaults: defaults)
+            }
             return
         }
+        loggedBlockedDisarm = false
 
         isProcessingPendingDisarms = true
         defer { isProcessingPendingDisarms = false }
@@ -2251,9 +2258,13 @@ final class AlarmStore: ObservableObject {
 
     private func processPendingWakeCheckConfirmations() {
         guard isInteractivelyVisible else {
-            IntentDiagnostics.log("AlarmStore wake-check presentation blocked interactiveVisible=false")
+            if !loggedBlockedConfirmation, !persistence.loadPendingWakeUpCheckShowConfirmUIIDs().isEmpty {
+                loggedBlockedConfirmation = true
+                IntentDiagnostics.log("AlarmStore wake-check presentation blocked interactiveVisible=false", defaults: defaults)
+            }
             return
         }
+        loggedBlockedConfirmation = false
 
         let pendingIDs = persistence.loadPendingWakeUpCheckShowConfirmUIIDs()
         guard let firstID = pendingIDs.first else { return }
@@ -2289,9 +2300,14 @@ final class AlarmStore: ObservableObject {
     /// past its checkAt time, even if the user didn't tap the notification.
     private func showWakeCheckConfirmationIfNeeded() {
         guard isInteractivelyVisible else {
-            IntentDiagnostics.log("AlarmStore wake-check due presentation blocked interactiveVisible=false")
+            let now = Date.now
+            if !loggedBlockedDueCheck, wakeCheckSessions.values.contains(where: { $0.checkAt <= now && now < $0.deadlineAt }) {
+                loggedBlockedDueCheck = true
+                IntentDiagnostics.log("AlarmStore wake-check due presentation blocked interactiveVisible=false", defaults: defaults)
+            }
             return
         }
+        loggedBlockedDueCheck = false
 
         guard wakeUpCheckConfirmationPresentation == nil else { return }
 
