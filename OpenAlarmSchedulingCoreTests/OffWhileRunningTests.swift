@@ -1,0 +1,495 @@
+import Combine
+import XCTest
+
+@testable import OpenAlarmSchedulingCore
+
+@MainActor
+final class OffWhileRunningTests: ActiveOccurrenceTestCase {
+    private enum Phase: CaseIterable { case ring, snooze, tasks, check }
+    private let kinds: [AlarmKind] = [.kept, .disposable, .repeating, .modified]
+
+    private func slot(_ id: UUID) -> UUID? {
+        BackstopSlotStore.backstopID(forParent: id, defaults: defaults)
+    }
+
+    private func snapshot(at now: Date = .now) throws -> WidgetSnapshot {
+        try persistence.widgetSnapshot(registrations: manager.alarms, now: now)
+    }
+
+    // Exercise the intent mutation and the fixed registration made by SnoozeIntent.
+    private func lockScreenSnooze(_ o: Occurrence) async throws {
+        guard case let .snoozed(alarm, date) = AlarmIntentLifecycle.snooze(
+            id: o.id, persistence: persistence, alarmManager: manager, defaults: defaults
+        ) else { return XCTFail("Snooze lost its parent") }
+        let settings = persistence.loadDefaultSharedSettings()
+        references.record(.init(expectedFireDate: date, ringtoneID: settings.ringtoneID,
+                                parentAlarmID: alarm.id, isSnooze: true), alarmKitID: o.id)
+        try? manager.stop(id: o.id)
+        try? manager.cancel(id: o.id)
+        try await manager.schedule(id: o.id, configuration: o.id == alarm.id
+            ? .primary(alarm, .fixed(date), settings, forceDisableSnooze: false, ringtoneID: settings.ringtoneID)
+            : .bridge(alarm, bridgeID: o.id, .fixed(date), settings, ringtoneID: settings.ringtoneID))
+    }
+
+    private func begin(_ kind: AlarmKind, _ phase: Phase, tasks: Bool = true, check: Bool = true) async throws -> Occurrence {
+        let o = try await prepare(kind)
+        if !tasks || !check {
+            var settings = initialSettings
+            settings.tasksEnabled = tasks
+            settings.wakeUpCheckEnabled = check
+            persistence.saveDefaultSharedSettings(settings)
+        }
+        let run = Occurrence(kind: kind, alarm: o.alarm, store: launchStore())
+        try await ring(run)
+        switch phase {
+        case .ring: break
+        case .snooze:
+            try await lockScreenSnooze(run)
+            await run.store.handleAppOpened()
+        case .tasks, .check:
+            try await stopForTasks(run)
+            if phase == .check {
+                await run.store.completeDisarmChallenge(for: run.alarm.id)
+                XCTAssertEqual(run.store.wakeCheckSessions[run.alarm.id]?.cycle, 1)
+            }
+        }
+        return run
+    }
+
+    private func protect(_ o: Occurrence, _ phase: Phase, action: () async throws -> Void) async throws {
+        let parent = o.alarm.id
+        let protected = [phase == .ring || phase == .snooze ? o.id : nil, slot(parent),
+                         o.store.wakeCheckSessions[parent]?.backupID].compactMap { $0 }
+        let pending = persistence.loadPendingDisarmAlarmIDs()
+        let session = persistence.loadWakeCheckSessions()[parent]
+        let changes = notifications.changes
+        let start = manager.calls.count
+        let reference = references.reference(alarmKitID: o.id)
+        try await action()
+        for id in protected {
+            let calls = manager.calls.dropFirst(start)
+            XCTAssertFalse(calls.contains(.stop(id)) || calls.contains(.cancel(id)) || calls.contains(.schedule(id)),
+                           "\(o.kind) \(phase) \(calls)")
+            XCTAssertNotNil(manager.requests[id])
+        }
+        if phase == .ring || phase == .snooze { XCTAssertEqual(references.reference(alarmKitID: o.id), reference) }
+        XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), pending)
+        XCTAssertEqual(persistence.loadWakeCheckSessions()[parent], session)
+        XCTAssertEqual(notifications.changes, changes)
+        if phase == .tasks { XCTAssertEqual(o.store.disarmPresentation?.id, parent) }
+    }
+
+    private func turnOff(_ o: Occurrence, _ phase: Phase) async throws {
+        let current = try XCTUnwrap(o.store.alarms.first)
+        let state = try XCTUnwrap(snapshot().rows.first?.state)
+        XCTAssertTrue(state.running)
+        try await protect(o, phase) { try await o.store.setAlarmEnabled(current, enabled: false) }
+        let off = try XCTUnwrap(o.store.alarms.first)
+        XCTAssertFalse(off.isEnabled)
+        XCTAssertTrue(off.isFullyDisabled)
+        XCTAssertEqual(off.snoozeCount, current.snoozeCount)
+        XCTAssertEqual(off.lifecycleState, current.lifecycleState)
+        XCTAssertEqual(persistence.loadUserAlarms(), [off])
+        let row = try XCTUnwrap(snapshot().rows.first)
+        XCTAssertEqual(row.state, state)
+        XCTAssertFalse(AlarmWidgetTarget.allCases.contains(where: row.allows))
+        XCTAssertNil(BridgeDateCalculator.nextRunDate(for: off, after: .now))
+        if phase != .snooze { XCTAssertTrue(try snapshot().rings.isEmpty) }
+    }
+
+    private func finishOff(_ o: Occurrence, _ phase: Phase, check: Bool = true) async throws {
+        let id = o.alarm.id
+        if phase == .ring || phase == .snooze {
+            if phase == .snooze { try await ring(o, observed: false) }
+            try await lockScreenSnooze(o)
+            try await ring(o, observed: false)
+            try await performStopIntent(o.id)
+        }
+        let store = launchStore()
+        await store.handleAppOpened()
+        if phase != .check {
+            XCTAssertEqual(Set(manager.requests.keys), [try XCTUnwrap(slot(id))])
+            XCTAssertEqual(store.disarmPresentation?.id, id)
+            await store.completeDisarmChallenge(for: id)
+        }
+        if check {
+            XCTAssertEqual(store.wakeCheckSessions[id]?.cycle, 1)
+            XCTAssertEqual(Set(manager.requests.keys), [id])
+            var sessions = persistence.loadWakeCheckSessions()
+            sessions[id]?.deadlineAt = .now.addingTimeInterval(-1)
+            sessions[id]?.checkAt = .now.addingTimeInterval(-91)
+            persistence.saveWakeCheckSessions(sessions)
+            manager.alerting.insert(id)
+            try await performStopIntent(id)
+            XCTAssertEqual(Set(manager.requests.keys), [try XCTUnwrap(slot(id))])
+            await store.handleAppOpened()
+            XCTAssertEqual(store.disarmPresentation?.id, id)
+            await store.completeDisarmChallenge(for: id)
+            XCTAssertEqual(store.wakeCheckSessions[id]?.cycle, 2)
+            await store.confirmWakeUpCheck(for: id)
+        }
+        XCTAssertEqual(store.alarms.first?.isEnabled, false)
+        XCTAssertTrue(manager.requests.isEmpty)
+        XCTAssertNil(slot(id))
+        XCTAssertTrue(persistence.loadWakeCheckSessions().isEmpty)
+        XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().isEmpty)
+        XCTAssertNil(store.disarmPresentation)
+        XCTAssertEqual(persistence.loadUserAlarms(), store.alarms)
+    }
+
+    func testOffThroughReopenSettingsSnoozeBackupAndSecondCycle() async throws {
+        for kind in kinds {
+            for phase in Phase.allCases {
+                let o = try await begin(kind, phase)
+                try await turnOff(o, phase)
+                let calls = manager.calls
+                let reopened = launchStore()
+                await reopened.handleAppOpened()
+                XCTAssertTrue(reopened.isRunning(try XCTUnwrap(reopened.alarms.first)))
+                try await changeSettings(.init(kind: kind, alarm: o.alarm, store: reopened))
+                var settings = reopened.defaultSharedSettings
+                settings.volume = AlarmVolumeSettings(targetPercent: settings.volume.targetPercent + 1)
+                reopened.updateDefaultSharedSettings(settings)
+                await reopened.settingsRescheduleTask?.value
+                await reopened.forceRescheduleAlarm(o.alarm)
+                XCTAssertEqual(manager.calls, calls)
+                try await finishOff(o, phase)
+            }
+        }
+    }
+
+    func testEitherTasksOrCheckAloneDefersOff() async throws {
+        for kind in kinds {
+            for check in [false, true] {
+                for phase in [Phase.ring, .snooze, .tasks] {
+                    let o = try await begin(kind, phase, tasks: !check, check: check)
+                    try await turnOff(o, phase)
+                    try await finishOff(o, phase, check: check)
+                }
+            }
+        }
+    }
+
+    func testOffEndsPlainRingAndSnooze() async throws {
+        for kind in kinds {
+            for phase in [Phase.ring, .snooze] {
+                let o = try await begin(kind, phase, tasks: false, check: false)
+                try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+                XCTAssertTrue(manager.requests.isEmpty)
+                XCTAssertTrue(manager.alerting.isEmpty)
+                XCTAssertNil(o.store.alarms.first?.activeOverride)
+                try await o.store.setAlarmEnabled(o.alarm, enabled: true)
+                XCTAssertEqual(Set(manager.requests.keys), [o.alarm.id])
+            }
+        }
+    }
+
+    func testOnRestoresOnlyTheNextRingAndOffAgainKeepsTheRun() async throws {
+        for kind in kinds {
+            for phase in Phase.allCases {
+                let o = try await begin(kind, phase)
+                try await turnOff(o, phase)
+                let parent = o.alarm.id
+                try await protect(o, phase) { try await o.store.setAlarmEnabled(o.alarm, enabled: true) }
+                if o.alarm.isRepeating && (phase == .tasks || (kind == .modified && phase != .check)) {
+                    assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings, id: parent)
+                }
+                if !o.alarm.isRepeating {
+                    XCTAssertEqual(o.store.hasPendingEdit(parent), false)
+                    if phase == .tasks { XCTAssertNil(manager.requests[parent]) }
+                }
+                try await turnOff(o, phase)
+                try await finishOff(o, phase)
+            }
+        }
+    }
+
+    func testOnAndEditOutcomes() async throws {
+        for kind in kinds {
+            for phase in Phase.allCases {
+                for edit in [false, true] {
+                    let o = try await begin(kind, phase)
+                    let parent = o.alarm.id
+                    try await turnOff(o, phase)
+                    try await protect(o, phase) {
+                        if edit {
+                            var draft = AlarmDraft(alarm: o.alarm)
+                            draft.time = o.alarm.isRepeating ? weeklyEditTime() : .now.addingTimeInterval(7200)
+                            try await o.store.updateAlarm(o.alarm, with: draft)
+                        } else {
+                            try await o.store.setAlarmEnabled(o.alarm, enabled: true)
+                        }
+                    }
+                    let model = try XCTUnwrap(o.store.alarms.first)
+                    XCTAssertTrue(model.isEnabled)
+                    if phase == .snooze { try await ring(o, observed: false) }
+                    if phase == .snooze || phase == .ring {
+                        try await performStopIntent(o.id)
+                        if model.isRepeating {
+                            assertRegistration(o, schedule: .runtimeSchedule(for: model), settings: initialSettings, id: parent)
+                        }
+                        await o.store.handleAppOpened()
+                    }
+                    if phase != .check {
+                        XCTAssertEqual(o.store.disarmPresentation?.id, parent)
+                        await o.store.completeDisarmChallenge(for: parent)
+                    }
+                    await o.store.confirmWakeUpCheck(for: parent)
+                    if edit || model.isRepeating {
+                        assertRegistration(o, schedule: .runtimeSchedule(for: model), settings: initialSettings, id: parent)
+                        XCTAssertEqual(Set(manager.requests.keys), [parent])
+                    } else {
+                        assertOutcome(kind.outcome, o.store, parent)
+                    }
+                }
+            }
+        }
+    }
+
+    func testOnKeepsOneTimeEditIncludingSeparateBackup() async throws {
+        for kind in [AlarmKind.kept, .disposable] {
+            for phase in Phase.allCases {
+                let o = try await begin(kind, phase == .snooze ? .snooze : .ring)
+                var draft = AlarmDraft(alarm: o.alarm)
+                draft.time = .now.addingTimeInterval(7200)
+                try await o.store.updateAlarm(o.alarm, with: draft)
+                let edited = try XCTUnwrap(o.store.alarms.first)
+                if phase == .tasks || phase == .check { try await stopForTasks(o) }
+                if phase == .check { await o.store.completeDisarmChallenge(for: o.id) }
+                let backup = o.store.wakeCheckSessions[o.id]?.separateBackupID
+                if phase == .check { XCTAssertNotNil(backup) }
+                try await turnOff(o, phase)
+                XCTAssertNil(o.store.alarms.first?.armedEditDate)
+                XCTAssertEqual(o.store.hasPendingEdit(o.id), true)
+                if phase == .tasks || phase == .check { XCTAssertNil(manager.requests[o.id]) }
+                try await protect(o, phase) { try await o.store.setAlarmEnabled(o.alarm, enabled: true) }
+                if phase == .tasks || phase == .check {
+                    XCTAssertTrue(try XCTUnwrap(o.store.alarms.first).hasArmedEdit)
+                    assertRegistration(o, schedule: .runtimeSchedule(for: edited), settings: initialSettings)
+                } else {
+                    if phase == .snooze { try await ring(o, observed: false) }
+                    try await stopForTasks(o)
+                }
+                if phase != .check { await o.store.completeDisarmChallenge(for: o.id) }
+                await o.store.confirmWakeUpCheck(for: o.id)
+                assertRegistration(o, schedule: .runtimeSchedule(for: edited), settings: initialSettings)
+                XCTAssertEqual(Set(manager.requests.keys), [o.id])
+            }
+        }
+    }
+
+    func testSkipNextAndNextTimeOnlyKeepRunAndTasks() async throws {
+        for kind in [AlarmKind.repeating, .modified] {
+            for phase in Phase.allCases {
+                for skip in [true, false] {
+                    let o = try await begin(kind, phase)
+                    try await protect(o, phase) {
+                        if skip {
+                            try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: true)
+                        } else {
+                            try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
+                        }
+                    }
+                    XCTAssertEqual(o.store.alarms.first?.activeOverride?.kind, skip ? .skipNext : .modifyNext)
+                    if phase == .check {
+                        XCTAssertNotNil(o.store.wakeCheckSessions[o.alarm.id])
+                    } else {
+                        if phase == .snooze { try await ring(o, observed: false) }
+                        if phase != .tasks { try await performStopIntent(o.id) }
+                        let reopened = launchStore()
+                        await reopened.handleAppOpened()
+                        XCTAssertEqual(reopened.disarmPresentation?.tasks, initialSettings.tasks)
+                        XCTAssertNotNil(slot(o.alarm.id))
+                        await reopened.completeDisarmChallenge(for: o.alarm.id)
+                        XCTAssertNotNil(reopened.wakeCheckSessions[o.alarm.id])
+                    }
+                }
+            }
+        }
+    }
+
+    func testDeleteRemovesRunAndFutureRegistrations() async throws {
+        for kind in kinds {
+            for phase in Phase.allCases {
+                let o = try await begin(kind, phase)
+                o.store.deleteAlarm(o.alarm)
+                XCTAssertTrue(manager.requests.isEmpty)
+                XCTAssertNil(o.store.disarmPresentation)
+                XCTAssertTrue(persistence.loadUserAlarms().isEmpty)
+                XCTAssertFalse(persistence.loadPendingDisarmAlarmIDs().contains(o.alarm.id))
+                XCTAssertNil(slot(o.alarm.id))
+                XCTAssertTrue(persistence.loadWakeCheckSessions().isEmpty)
+            }
+        }
+    }
+
+    private func sendUpdate(_ manager: FinishAlarmManager) async throws {
+        let (stream, continuation) = AsyncStream<[ScheduledAlarm]>.makeStream()
+        manager.updates = stream
+        defer { manager.updates = nil }
+        let store = launchStore(manager: manager)
+        let delivered = expectation(description: "Applied registration update")
+        let observation = store.$remoteStates.dropFirst().sink { _ in
+            DispatchQueue.main.async { delivered.fulfill() }
+        }
+        continuation.yield(try manager.alarms)
+        continuation.finish()
+        await fulfillment(of: [delivered], timeout: 2)
+        observation.cancel()
+    }
+
+    func testOffUnansweredWeeklyFinishesOnUpdateOpenOrOn() async throws {
+        for path in ["update", "open", "on"] {
+            let o = try await prepare(.repeating, age: 1800)
+            try await ring(o)
+            try await turnOff(o, .ring)
+            manager.alerting.remove(o.id)
+            XCTAssertTrue(try snapshot().rings.isEmpty)
+            if path == "on" {
+                try await o.store.setAlarmEnabled(o.alarm, enabled: true)
+                XCTAssertEqual(manager.calls.last, .schedule(o.id))
+                assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+            } else if path == "open" {
+                let copy = manager.copyForAppOpen()
+                await launchStore(manager: copy).handleAppOpened()
+                XCTAssertTrue(copy.requests.isEmpty)
+            } else {
+                try await sendUpdate(manager)
+                XCTAssertTrue(manager.requests.isEmpty)
+            }
+        }
+    }
+
+    func testWeeklyGuardAndFailedStopReadOrCancel() async throws {
+        for failure in ["read", "cancel", "guard"] {
+            let o = try await prepare(.repeating, age: 1800)
+            if failure == "guard" {
+                guardTime = try XCTUnwrap(references.reference(alarmKitID: o.id)?.expectedFireDate).addingTimeInterval(2)
+                try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+                XCTAssertTrue(try snapshot(at: XCTUnwrap(guardTime)).rings.isEmpty)
+                XCTAssertNotNil(manager.requests[o.id])
+                guardTime = nil
+            } else {
+                try await ring(o)
+                try await turnOff(o, .ring)
+            }
+            manager.alerting.insert(o.id)
+            if failure == "cancel" { manager.failOnce.insert(o.id) }
+            if failure == "read" {
+                manager.afterSchedule = { [weak manager] _ in manager?.failNextRead = true }
+            }
+            try await performStopIntent(o.id)
+            manager.afterSchedule = nil
+            XCTAssertTrue(try snapshot().rings.isEmpty)
+            if failure == "cancel" {
+                XCTAssertNotNil(manager.requests[o.id])
+                await o.store.handleAppOpened()
+                await o.store.completeDisarmChallenge(for: o.id)
+                await o.store.confirmWakeUpCheck(for: o.id)
+                await launchStore().handleAppOpened()
+                XCTAssertTrue(manager.requests.isEmpty)
+            } else {
+                XCTAssertEqual(Set(manager.requests.keys), [try XCTUnwrap(slot(o.id))])
+            }
+        }
+    }
+
+    func testCancelRetriesAndRetainsUnconfirmedBridgeUntilOpen() async throws {
+        let o = try await prepare(.modified, age: 1800)
+        try await ring(o)
+        let ids = try XCTUnwrap(o.alarm.activeOverride?.bridgeAlarmIDs)
+        manager.failOnce.insert(ids[1])
+        manager.failCancelIDs.insert(ids[2])
+        manager.onCancel = { [weak self] _ in XCTAssertEqual(self?.persistence.loadUserAlarms().first?.isEnabled, false) }
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        XCTAssertEqual(Set(manager.requests.keys), [o.id, ids[2]])
+        XCTAssertEqual(persistence.loadUserAlarms().first?.activeOverride?.bridgeAlarmIDs, [o.id, ids[2]])
+        manager.failCancelIDs.removeAll()
+        manager.alerting.remove(o.id)
+        manager.failRead = true
+        await o.store.handleAppOpened()
+        XCTAssertNotNil(manager.requests[ids[2]])
+        manager.failRead = false
+        await launchStore().handleAppOpened()
+        XCTAssertTrue(manager.requests.isEmpty)
+        XCTAssertNil(persistence.loadUserAlarms().first?.activeOverride)
+    }
+
+    func testDueSnoozeSurvivesOpenAndUpdate() async throws {
+        for kind in [AlarmKind.kept, .disposable] {
+            let o = try await begin(kind, .snooze)
+            try await turnOff(o, .snooze)
+            try makeDue(o.id)
+            let date = try XCTUnwrap(references.reference(alarmKitID: o.id)).expectedFireDate
+            try await manager.schedule(id: o.id, configuration: .primary(
+                o.alarm, .fixed(date), initialSettings, forceDisableSnooze: false, ringtoneID: initialSettings.ringtoneID
+            ))
+            let calls = manager.calls
+            try await sendUpdate(manager)
+            await launchStore().handleAppOpened()
+            XCTAssertEqual(manager.calls, calls)
+            XCTAssertNotNil(manager.requests[o.id])
+        }
+    }
+
+    func testUnchangedEditorAndDelayedSnoozeKeepBridgeIncludingSkip() async throws {
+        for kind in [OverrideKind.skipNext, .modifyNext] {
+            let o = try await prepare(.modified, overrideKind: kind)
+            try await ring(o)
+            try await turnOff(o, .ring)
+            let off = try XCTUnwrap(o.store.alarms.first)
+            XCTAssertEqual(off.activeOverride?.bridgeAlarmIDs, [o.id])
+            XCTAssertEqual(off.activeOverride?.kind, .modifyNext)
+            XCTAssertNil(off.nextTriggerOverrideDate)
+            try await o.store.removeNextOccurrenceOverride(off)
+            XCTAssertEqual(persistence.loadUserAlarms(), [off])
+            manager.alerting.remove(o.id)
+            try await sendUpdate(manager)
+            await launchStore().handleAppOpened()
+            XCTAssertEqual(persistence.loadUserAlarms(), [off])
+            try await lockScreenSnooze(o)
+            try await finishOff(o, .snooze)
+        }
+    }
+
+    func testConfirmationKeepsEditedBridge() async throws {
+        for off in [false, true] {
+            for snoozed in [false, true] {
+                let o = try await begin(.repeating, .check)
+                try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
+                let bridge = Occurrence(kind: .modified, alarm: try XCTUnwrap(o.store.alarms.first), store: o.store)
+                try makeDue(bridge.id)
+                try await ring(bridge, observed: false)
+                if snoozed { try await lockScreenSnooze(bridge) }
+                if off {
+                    try await turnOff(bridge, snoozed ? .snooze : .ring)
+                } else {
+                    try await edit(o.store, bridge.alarm)
+                }
+                XCTAssertEqual(o.store.hasPendingEdit(o.id), true)
+                await o.store.confirmWakeUpCheck(for: o.id)
+                XCTAssertEqual(o.store.alarms.first?.activeOverride?.bridgeAlarmIDs, [bridge.id])
+                XCTAssertNotNil(manager.requests[bridge.id])
+                XCTAssertEqual(manager.alerting.contains(bridge.id), !snoozed)
+            }
+        }
+    }
+
+    func testIdleCompletedAndSkippedAreUnchanged() async throws {
+        for skipped in [false, true] {
+            let o = try await prepare(.repeating)
+            try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: skipped)
+            var kept = makeAlarm(.kept)
+            kept.isEnabled = false
+            kept.lifecycleState = .completed
+            persistence.saveUserAlarms(o.store.alarms + [kept])
+            let data = defaults.data(forKey: "OPENALARM_USER_ALARMS_V1")
+            let calls = manager.calls
+            try await sendUpdate(manager)
+            await launchStore().handleAppOpened()
+            XCTAssertEqual(defaults.data(forKey: "OPENALARM_USER_ALARMS_V1"), data)
+            XCTAssertEqual(manager.calls, calls)
+            XCTAssertEqual(manager.requests.count, skipped ? 5 : 0)
+        }
+    }
+}
