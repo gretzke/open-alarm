@@ -25,7 +25,16 @@ final class FinishAlarmManager: AlarmManagerScheduling {
         }
     }
 
-    func alarmUpdatesForStore() -> AsyncStream<[ScheduledAlarm]>? { nil }
+    var updates: AsyncStream<[ScheduledAlarm]>?
+
+    func alarmUpdatesForStore() -> AsyncStream<[ScheduledAlarm]>? { updates }
+
+    func resetRegistrations() {
+        requests.removeAll()
+        calls.removeAll()
+        alerting.removeAll()
+        failRead = false
+    }
 
     func schedule(id: UUID, configuration: AlarmSchedulingRequest) async throws {
         calls.append(.schedule(id))
@@ -180,6 +189,311 @@ class WakeCheckFinishTestCase: XCTestCase {
         case .rearmed:
             XCTAssertEqual(record?.isEnabled, true)
             guard case .primary = manager.requests[id] else { return XCTFail("Missing primary registration") }
+        }
+    }
+}
+
+@MainActor
+class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
+    enum AlarmKind: CaseIterable {
+        case disposable, kept, repeating, modified, nap, tryOut
+
+        var outcome: Outcome {
+            switch self {
+            case .disposable, .nap, .tryOut: .deleted
+            case .kept: .off
+            case .repeating, .modified: .rearmed
+            }
+        }
+    }
+
+    enum Change: CaseIterable { case defaults, disable }
+    enum State: CaseIterable { case ringing, snoozed, tasks }
+
+    struct Occurrence {
+        let kind: AlarmKind
+        let alarm: UserAlarm
+        let store: AlarmStore
+        var id: UUID { alarm.activeOverride?.bridgeAlarmIDs.first ?? alarm.id }
+    }
+
+    var references: AlertReferenceStore { AlertReferenceStore(defaults: defaults) }
+
+    var initialSettings: SharedAlarmSettings {
+        var settings = SharedAlarmSettings.featureDefaults
+        settings.snoozeEnabled = true
+        settings.maxSnoozes = 3
+        settings.tasks = [.steps(count: 30)]
+        settings.wakeUpCheckEnabled = true
+        return settings
+    }
+
+    func prepare(_ kind: AlarmKind, age: TimeInterval = 60, napDefaults: Bool = false) async throws -> Occurrence {
+        manager.resetRegistrations()
+        defaults.removePersistentDomain(forName: suite)
+        let settings = initialSettings
+        persistence.saveDefaultSharedSettings(settings)
+        if napDefaults { persistence.saveNapDefaultSharedSettings(settings) }
+
+        let calendar = Calendar.autoupdatingCurrent
+        let due = try XCTUnwrap(calendar.dateInterval(of: .minute, for: Date.now.addingTimeInterval(-age))?.start)
+        let repeating = kind == .repeating || kind == .modified
+        let fixed = kind == .nap || kind == .tryOut
+        var alarm = UserAlarm(
+            trigger: fixed ? .fixed(due) : .time(
+                hour: calendar.component(.hour, from: due), minute: calendar.component(.minute, from: due)
+            ),
+            recurrence: repeating ? .weekly(AlarmWeekday.allCases) : .none,
+            deleteAfterUse: kind == .disposable || fixed
+        )
+        if kind == .nap { alarm.type = .nap(NapConfig(durationMinutes: 20, pausedRemainingSeconds: nil)) }
+        if kind == .tryOut {
+            alarm.type = .tryOut
+            alarm.settingsMode = .custom(settings)
+        }
+
+        if kind == .modified {
+            let ids = (0..<SchedulingConstants.bridgeWindowSize).map { _ in UUID() }
+            let canonical = due.addingTimeInterval(alarm.minute == 0 ? 60 : -60)
+            alarm.trigger = .time(hour: alarm.hour, minute: calendar.component(.minute, from: canonical))
+            alarm.activeOverride = OverrideState(
+                kind: .modifyNext, bridgeAlarmIDs: ids, restoreAnchorDate: max(due, canonical)
+            )
+            alarm.nextTriggerOverrideDate = due
+            for (day, id) in ids.enumerated() {
+                let date = day == 0 ? due : try XCTUnwrap(calendar.date(byAdding: .day, value: day, to: canonical))
+                try await register(alarm, id: id, date: date, schedule: .fixed(date), settings: settings)
+            }
+        } else {
+            try await register(alarm, id: alarm.id, date: due, schedule: .runtimeSchedule(for: alarm), settings: settings)
+        }
+        persistence.saveUserAlarms([alarm])
+        return Occurrence(kind: kind, alarm: alarm, store: launchStore())
+    }
+
+    private func register(
+        _ alarm: UserAlarm, id: UUID, date: Date, schedule: AlarmSchedule, settings: SharedAlarmSettings
+    ) async throws {
+        let tone = references.reference(alarmKitID: id)?.ringtoneID ?? settings.ringtoneID
+        references.record(
+            AlertReference(expectedFireDate: date, ringtoneID: tone, parentAlarmID: alarm.id), alarmKitID: id
+        )
+        let request: AlarmSchedulingRequest = id == alarm.id
+            ? .primary(alarm, schedule, settings, forceDisableSnooze: false, ringtoneID: tone)
+            : .bridge(alarm, bridgeID: id, schedule, settings, ringtoneID: tone)
+        try await manager.schedule(id: id, configuration: request)
+    }
+
+    func waitForUpdate(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition(), ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertTrue(condition(), "Alarm update was not applied", file: file, line: line)
+    }
+
+    func ring(_ occurrence: Occurrence, observed: Bool = true) async throws {
+        let id = occurrence.id
+        _ = try XCTUnwrap(manager.requests[id])
+        manager.alerting.insert(id)
+        if observed {
+            await occurrence.store.handleAppOpened()
+            XCTAssertEqual(occurrence.store.runtimePhases[occurrence.alarm.id], .alerting(alarmKitID: id))
+        }
+    }
+
+    @discardableResult
+    func snooze(_ occurrence: Occurrence, duringGap: (() async throws -> Void)? = nil) async throws -> Date {
+        let id = occurrence.id
+        XCTAssertTrue(manager.alerting.contains(id))
+        var alarm = try XCTUnwrap(persistence.loadUserAlarms().first)
+        let settings = effectiveDefaults(occurrence)
+        let resolved = alarm.resolvedSharedSettings(defaults: settings)
+        XCTAssertTrue(resolved.canSnoozeAgain(currentCount: alarm.snoozeCount))
+        alarm.snoozeCount += 1
+        alarm.updatedAt = .now
+        let date = Date.now.addingTimeInterval(TimeInterval(resolved.snoozeDurationMinutes * 60))
+        if alarm.isNap {
+            alarm.fixedTriggerDate = date
+            alarm.pausedRemainingSeconds = nil
+        }
+        persistence.saveUserAlarms([alarm])
+        try manager.stop(id: id)
+        try? manager.cancel(id: id)
+        try await duringGap?()
+        try await register(alarm, id: id, date: date, schedule: .fixed(date), settings: settings)
+        await occurrence.store.handleAppOpened()
+        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, alarm.snoozeCount)
+        assertRegistration(occurrence, schedule: .fixed(date), settings: settings, tone: initialSettings.ringtoneID)
+        return date
+    }
+
+    @discardableResult
+    func stopForTasks(_ occurrence: Occurrence, show: Bool = true) async throws -> UUID {
+        let id = occurrence.id
+        XCTAssertTrue(manager.alerting.contains(id))
+        persistence.savePendingDisarmAlarmIDs([id])
+        try manager.stop(id: id)
+        let resolved = try XCTUnwrap(AlarmIntentLifecycle.resolveParentAlarm(
+            for: id, in: persistence.loadUserAlarms(), persistence: persistence, alertReferenceStore: references
+        ))
+        await AlarmIntentLifecycle.scheduleDisarmBackstop(
+            for: resolved.alarm, settings: resolved.settings, replacing: nil, intentID: id,
+            persistence: persistence, alarmManager: manager, defaults: defaults
+        )
+        let slot = try XCTUnwrap(BackstopSlotStore.backstopID(forParent: resolved.alarm.id, defaults: defaults))
+        guard case .forceClose(let parent, let date, _, _) = manager.requests[slot] else {
+            XCTFail("Missing disarm backstop")
+            return slot
+        }
+        XCTAssertEqual(parent.id, resolved.alarm.id)
+        XCTAssertEqual(date, references.reference(alarmKitID: parent.id)?.expectedFireDate)
+        if show {
+            await occurrence.store.handleAppOpened()
+            XCTAssertEqual(occurrence.store.disarmPresentation?.id, parent.id)
+        }
+        return slot
+    }
+
+    func effectiveDefaults(_ occurrence: Occurrence) -> SharedAlarmSettings {
+        let store = occurrence.store
+        if occurrence.alarm.isNap, let nap = store.napDefaultSharedSettings { return nap }
+        return store.defaultSharedSettings
+    }
+
+    func changeSettings(_ occurrence: Occurrence, _ change: Change = .defaults) async throws {
+        let store = occurrence.store
+        switch change {
+        case .defaults:
+            var settings = effectiveDefaults(occurrence)
+            settings.tasks = [.steps(count: 40)]
+            settings.selectRingtone(try XCTUnwrap(RingtoneCatalog.all.first { $0.id != settings.ringtoneID }).id)
+            if occurrence.alarm.isNap, store.napDefaultSharedSettings != nil {
+                store.updateNapDefaultSharedSettings(settings)
+            } else {
+                store.updateDefaultSharedSettings(settings)
+            }
+        case .disable:
+            await store.disableWakeUpCheckFeatureGlobally()
+        }
+        await store.settingsRescheduleTask?.value
+    }
+
+    func assertRegistration(
+        _ occurrence: Occurrence, schedule: AlarmSchedule, settings: SharedAlarmSettings,
+        id: UUID? = nil, tone: String? = nil, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let id = id ?? occurrence.id
+        let request = manager.requests[id]
+        switch request {
+        case .primary(let parent, let actual, let defaults, _, let ringtone) where id == occurrence.alarm.id:
+            XCTAssertEqual(parent.id, id, file: file, line: line)
+            XCTAssertEqual(actual, schedule, file: file, line: line)
+            XCTAssertEqual(defaults, settings, file: file, line: line)
+            XCTAssertEqual(ringtone, tone ?? settings.ringtoneID, file: file, line: line)
+        case .bridge(let parent, let bridgeID, let actual, let defaults, let ringtone) where id != occurrence.alarm.id:
+            XCTAssertEqual(parent.id, occurrence.alarm.id, file: file, line: line)
+            XCTAssertEqual(bridgeID, id, file: file, line: line)
+            XCTAssertEqual(actual, schedule, file: file, line: line)
+            XCTAssertEqual(defaults, settings, file: file, line: line)
+            XCTAssertEqual(ringtone, tone ?? settings.ringtoneID, file: file, line: line)
+        default:
+            XCTFail("Expected registration for \(occurrence.kind) at \(schedule)", file: file, line: line)
+        }
+    }
+
+    func finish(_ occurrence: Occurrence, cycle: Int = 1) async throws {
+        let store = occurrence.store
+        let parent = occurrence.alarm.id
+        manager.failRead = false
+        if !persistence.loadPendingDisarmAlarmIDs().contains(occurrence.id) {
+            if !manager.alerting.contains(occurrence.id) { try await ring(occurrence) }
+            try await stopForTasks(occurrence)
+        } else if store.disarmPresentation == nil {
+            await store.handleAppOpened()
+        }
+        XCTAssertEqual(store.disarmPresentation?.id, parent)
+        let slot = try XCTUnwrap(BackstopSlotStore.backstopID(forParent: parent, defaults: defaults))
+        let settings = try XCTUnwrap(store.alarms.first).resolvedSharedSettings(defaults: effectiveDefaults(occurrence))
+        // The next repeating registration can update the reference while tasks are visible.
+        let tone = try XCTUnwrap(references.reference(alarmKitID: occurrence.id)?.ringtoneID)
+        await store.completeDisarmChallenge(for: parent)
+        XCTAssertNil(manager.requests[slot])
+        XCTAssertNil(BackstopSlotStore.backstopID(forParent: parent, defaults: defaults))
+        XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().isEmpty)
+        if settings.wakeUpCheckEnabled {
+            XCTAssertEqual(store.wakeCheckSessions[parent]?.cycle, cycle)
+            guard case .wakeCheckBackup(_, let deadline, let current, let ringtone) = manager.requests[parent] else {
+                return XCTFail("Expected wake-check backup")
+            }
+            XCTAssertEqual(deadline, store.wakeCheckSessions[parent]?.deadlineAt)
+            XCTAssertEqual(current, settings)
+            XCTAssertEqual(ringtone, tone)
+            await store.confirmWakeUpCheck(for: parent)
+        }
+        if let bridges = occurrence.alarm.activeOverride?.bridgeAlarmIDs {
+            XCTAssertNil(manager.requests[occurrence.id])
+            XCTAssertEqual(Set(manager.requests.keys), Set(bridges.dropFirst()))
+            for id in bridges.dropFirst() {
+                let date = try XCTUnwrap(references.reference(alarmKitID: id)?.expectedFireDate)
+                assertRegistration(occurrence, schedule: .fixed(date), settings: initialSettings, id: id)
+            }
+            await store.handleAppOpened()
+            XCTAssertNil(store.alarms.first?.activeOverride)
+            XCTAssertEqual(Set(manager.requests.keys), [parent])
+        }
+        assertOutcome(occurrence.kind.outcome, store, parent)
+        if occurrence.alarm.isRepeating {
+            assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm), settings: settings, id: parent)
+        }
+    }
+
+    func rearm(_ occurrence: Occurrence, toggle: Bool) async throws {
+        let store = occurrence.store
+        let alarm = try XCTUnwrap(store.alarms.first)
+        let start = manager.calls.count
+        let expected: AlarmSchedule
+        if alarm.isNap {
+            expected = .fixed(try XCTUnwrap(alarm.fixedTriggerDate).addingTimeInterval(600))
+            await store.extendNap(byMinutes: 10)
+        } else if toggle {
+            try await store.setAlarmEnabled(alarm, enabled: false)
+            let disabled = try XCTUnwrap(store.alarms.first)
+            XCTAssertFalse(disabled.isEnabled)
+            XCTAssertNil(manager.requests[alarm.id])
+            try await store.setAlarmEnabled(disabled, enabled: true)
+            expected = .runtimeSchedule(for: alarm)
+        } else {
+            var draft = AlarmDraft(alarm: alarm)
+            draft.time = Date.now.addingTimeInterval(7200)
+            try await store.updateAlarm(alarm, with: draft)
+            let calendar = Calendar.autoupdatingCurrent
+            expected = .relative(
+                hour: calendar.component(.hour, from: draft.time), minute: calendar.component(.minute, from: draft.time),
+                repeatDays: alarm.sortedRepeatDays
+            )
+        }
+        let calls = manager.calls.dropFirst(start)
+        if let bridges = alarm.activeOverride?.bridgeAlarmIDs {
+            for id in bridges {
+                XCTAssertTrue(calls.contains(.stop(id)))
+                XCTAssertTrue(calls.contains(.cancel(id)))
+            }
+            XCTAssertEqual(calls.last, .schedule(alarm.id))
+        } else {
+            XCTAssertEqual(Array(calls), [.stop(alarm.id), .cancel(alarm.id), .schedule(alarm.id)])
+        }
+        XCTAssertEqual(Set(manager.requests.keys).subtracting(
+            [BackstopSlotStore.backstopID(forParent: alarm.id, defaults: defaults)].compactMap { $0 }
+        ), [alarm.id])
+        XCTAssertTrue(manager.alerting.isEmpty)
+        assertRegistration(occurrence, schedule: expected, settings: effectiveDefaults(occurrence), id: alarm.id)
+        assertOutcome(.rearmed, store, alarm.id)
+        if store.disarmPresentation != nil {
+            let slot = try XCTUnwrap(BackstopSlotStore.backstopID(forParent: alarm.id, defaults: defaults))
+            let beforeCompletion = manager.calls.count
+            await store.completeDisarmChallenge(for: alarm.id)
+            XCTAssertEqual(Array(manager.calls.dropFirst(beforeCompletion)), [.stop(slot), .cancel(slot)])
+            assertOutcome(.rearmed, store, alarm.id)
+            assertRegistration(occurrence, schedule: expected, settings: effectiveDefaults(occurrence), id: alarm.id)
         }
     }
 }
