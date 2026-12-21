@@ -53,7 +53,7 @@ To leave out today, the alarm stays on with a skip override anchored at today's 
 ## 3. AlarmKit registrations
 
 - R-3.1. The regular schedule and wake-check backup normally share the alarm UUID. R-7.4 covers a one-time edit already armed by Stop. Bridges and backstops have their own UUIDs.
-- R-3.2. A normal schedule or bridge write retries once if the alarm still owns the registration. A failed settings replacement clears its own reference. It has no automatic retry.
+- R-3.2. A normal schedule or bridge write retries once if the alarm still owns the registration. A settings replacement retries once while it owns the ID. A second failure clears its own reference. Opening repairs a missing weekly registration.
 - R-3.3. Replacement stops and cancels the previous registration before scheduling. A late parent write checks the current model, settings and session. The store repairs the slot up to three times. It checks again after each write. A rejected duplicate must leave the winning registration intact.
 - R-3.4. An active override blocks a new regular schedule. A bridge write checks ownership after either attempt. If the bridge loses its owner, the store cancels it and ends the loop.
 - R-3.5. Stop is always available. Snooze appears when the settings and remaining allowance permit it. The post-alert countdown uses the snooze interval. A bridge uses the parent’s settings and title and its own intent ID. Backup and force-close alarms only offer Stop. Metadata identifies the parent and try-outs.
@@ -175,7 +175,7 @@ Accepted requests use the store’s enable path. Skip requires repeat days and n
 - R-13.3. Pending or stored challenges take priority over checks, even on a failed read. With a successful read, the store repairs an orphaned check state and inspects bridges or the parent registration. Without a registration the phase is idle.
 - R-13.4. Creating, updating and enabling require AlarmKit authorization. Notification permission controls local check notifications.
 - R-13.5. The diagnostics export includes hidden alarms, IDs, dates, triggers, recurrence and delete-after-use flags. It excludes names, tasks and ringtones.
-- R-13.6. Parent schedules, cancellations and deletions log reasons and results. A settings write includes the cancellation result. Repeated results for the same alarm log at most once per minute. A changed result logs immediately. Errors include domain and code.
+- R-13.6. Parent schedules, cancellations and deletions log reasons and results. The first settings write includes the cancellation result. A retry logs its own result. Repeated results for the same alarm log at most once per minute. A changed result logs immediately. Errors include domain and code.
 - R-13.7. The log retains 300 entries. Each presentation path logs a visibility block once until it passes the visibility check.
 
 ## 14. Persistence and upgrades
@@ -194,6 +194,5 @@ Accepted requests use the store’s enable path. Skip requires repeat days and n
 ## Known limitations
 
 - Item 4. A grace-period write that finishes after confirmation can leave an extra backup or replace a weekly alarm.
-- Item 6. A failed volume change can leave the alarm unregistered until the next open or successful change.
 - D-3. The alarm write lock covers the app process. It cannot coordinate separate processes.
 - D-9. There is no fallback recovery notification.

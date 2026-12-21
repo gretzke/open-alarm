@@ -102,19 +102,20 @@ final class AlarmDiagnosticsTests: WakeCheckFinishTestCase {
         let registration = try XCTUnwrap(manager.requests[alarm.id])
         manager.failScheduleID = alarm.id
         await changeDefaults(store)
-        XCTAssertTrue(entries.last?.hasSuffix("result=error(FinishTests:43) replaced=ok") == true)
+        XCTAssertTrue(entries.dropLast().last?.hasSuffix("result=error(FinishTests:43) replaced=ok") == true)
+        XCTAssertTrue(entries.last?.contains("reason=settings-retry") == true)
         // Restore the registration before each attempt so only the schedule result varies.
         manager.failScheduleID = nil
         try await manager.schedule(id: alarm.id, configuration: registration)
         manager.failScheduleID = alarm.id
         await changeDefaults(store)
-        XCTAssertEqual(entries.count, 4)
+        XCTAssertEqual(entries.filter { $0.contains("reason=settings-changed") }.count, 4)
         manager.failScheduleID = nil
         try await manager.schedule(id: alarm.id, configuration: registration)
         await changeDefaults(store)
         XCTAssertTrue(entries.last?.hasSuffix("result=ok replaced=ok") == true)
         await changeDefaults(store)
-        XCTAssertEqual(entries.count, 5)
+        XCTAssertEqual(entries.filter { $0.contains("reason=settings-changed") }.count, 5)
     }
 
     func testNapDeleteLogsOnlyTheFirstRemoval() async throws {

@@ -1810,10 +1810,6 @@ final class AlarmStore: ObservableObject {
                 saveAlarms()
             }
             let alarm = current
-            // Normal reschedule (existing path)
-            try? alarmManager.stop(id: alarm.id)
-            let replaced = cancelRegistration(id: alarm.id, reason: nil)
-
             let runtimeSchedule = AlarmSchedule.runtimeSchedule(for: alarm)
             let ringtoneID = nextRingtoneID(for: alarm)
             let config = makeConfiguration(
@@ -1827,17 +1823,26 @@ final class AlarmStore: ObservableObject {
                 parentAlarmID: alarm.id,
                 ringtoneID: ringtoneID
             )
-            do {
-                try await scheduleParent(
-                    id: alarm.id, configuration: config, reason: "settings-changed",
-                    at: alarm.trigger.diagnosticTime, replaced: replaced
-                )
-                await reconcileLateWrite(alarmID: alarm.id, reason: "settings-changed", written: config)
-            } catch {
-                if alertReferenceStore.reference(alarmKitID: alarm.id) == reference {
+            for attempt in 0...1 {
+                try? alarmManager.stop(id: alarm.id)
+                let replaced = cancelRegistration(id: alarm.id, reason: nil)
+                do {
+                    try await scheduleParent(
+                        id: alarm.id, configuration: config, reason: attempt == 0 ? "settings-changed" : "settings-retry",
+                        at: alarm.trigger.diagnosticTime, replaced: attempt == 0 ? replaced : nil
+                    )
+                    await reconcileLateWrite(alarmID: alarm.id, reason: "settings-changed", written: config)
+                    return
+                } catch {
+                    // A snooze or another replacement can claim the shared ID during the write.
+                    guard alertReferenceStore.reference(alarmKitID: alarm.id) == reference else { return }
+                    if attempt == 0, wantedRegistration(for: alarm.id, previous: config)?.matchesParentRegistration(config) == true {
+                        continue
+                    }
                     alertReferenceStore.clear(alarmKitID: alarm.id)
+                    Self.logger.error("Force reschedule failed for \(alarm.id): \((error as NSError).domain):\((error as NSError).code)")
+                    return
                 }
-                Self.logger.error("Force reschedule failed for \(alarm.id): \((error as NSError).domain):\((error as NSError).code)")
             }
         }
     }

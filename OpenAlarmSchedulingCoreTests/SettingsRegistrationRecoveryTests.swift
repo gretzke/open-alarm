@@ -85,7 +85,7 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         let start = manager.calls.count
         try await changeSettings(occurrence)
         manager.failScheduleID = nil
-        XCTAssertEqual(Array(manager.calls.dropFirst(start)), [.stop(id), .cancel(id), .schedule(id)])
+        XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .schedule(id) }.count, 2)
         XCTAssertNil(references.reference(alarmKitID: id))
         // Older versions left the reference behind after a failed settings change.
         references.record(try XCTUnwrap(attempted), alarmKitID: id)
@@ -133,7 +133,7 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         let start = manager.calls.count
         try await changeSettings(occurrence)
         manager.failScheduleID = nil
-        XCTAssertEqual(Array(manager.calls.dropFirst(start)), [.stop(id), .cancel(id), .schedule(id)])
+        XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .schedule(id) }.count, 2)
         try await checkRecovery(occurrence)
         let next = try XCTUnwrap(references.reference(alarmKitID: id))
         XCTAssertLessThan(next.expectedFireDate.timeIntervalSinceNow, 65 * 60)

@@ -134,6 +134,27 @@ final class TodoVerificationTests: ActiveOccurrenceTestCase {
     func testGraceDisposable() async throws { try await graceRace(.disposable) }
     func testGraceRepeating() async throws { try await graceRace(.repeating) }
 
+    func testSliderRetriesOnceUnlessSnoozeClaimedTheID() async throws {
+        for claimed in [false, true] {
+            let o = try await prepare(.repeating, age: 600)
+            let start = manager.calls.count
+            let snooze = AlertReference(expectedFireDate: .now.addingTimeInterval(60),
+                                        ringtoneID: initialSettings.ringtoneID, parentAlarmID: o.id, isSnooze: true)
+            manager.failNextSchedule = true
+            manager.onScheduleFailure = { [references] id in
+                if claimed { references.record(snooze, alarmKitID: id) }
+            }
+            await volumeStep(o.store)
+            let attempt: [FinishAlarmManager.Call] = [.stop(o.id), .cancel(o.id), .schedule(o.id)]
+            XCTAssertEqual(Array(manager.calls.dropFirst(start)), claimed ? attempt : attempt + attempt)
+            if claimed {
+                XCTAssertEqual(references.reference(alarmKitID: o.id), snooze)
+            } else {
+                assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: o.store.defaultSharedSettings)
+            }
+        }
+    }
+
     func testSliderFailure() async throws {
         let alarm = makeAlarm(.repeating)
         let store = try await makeStore([alarm])
@@ -147,13 +168,10 @@ final class TodoVerificationTests: ActiveOccurrenceTestCase {
         manager.failScheduleID = nil
         let calls = Array(manager.calls.dropFirst(before))
         XCTAssertTrue(calls.contains(.cancel(alarm.id)))
-        XCTExpectFailure("Item 6. A failed volume change leaves the weekly alarm unregistered.") {
-            XCTAssertGreaterThanOrEqual(calls.filter { $0 == .schedule(alarm.id) }.count, 2, "No retry")
-        }
+        XCTAssertEqual(calls.filter { $0 == .schedule(alarm.id) }.count, 2)
         XCTAssertEqual(store.alarms.first?.isEnabled, true)
-        XCTExpectFailure("Item 6. A failed volume change leaves the weekly alarm unregistered.") {
-            checkPrimary(alarm, "Failed slider step")
-        }
+        XCTAssertNil(manager.requests[alarm.id])
+        XCTAssertNil(references.reference(alarmKitID: alarm.id))
         await store.handleAppOpened()
         checkPrimary(alarm, "Reopen")
         let relaunched = launchStore()
