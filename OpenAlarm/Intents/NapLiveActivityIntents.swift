@@ -34,37 +34,15 @@ struct NapExtendIntent: LiveActivityIntent {
         guard persistence.loadWakeCheckSessions()[id] == nil else {
             return .result()
         }
-        var alarms = persistence.loadUserAlarms()
-        guard let index = alarms.firstIndex(where: { $0.id == id && $0.isNap }) else {
-            await MainActor.run {
-                NapCountdownLiveActivityManager.shared.stop()
-            }
+        guard let nap = AlarmIntentLifecycle.extendNap(id: id, minutes: minutes, persistence: persistence) else {
+            await MainActor.run { NapCountdownLiveActivityManager.shared.stop() }
             return .result()
         }
-
-        var nap = alarms[index]
-        let addedSeconds = TimeInterval(minutes * 60)
-        nap.durationMinutes = max(0, (nap.durationMinutes ?? 0) + minutes)
-        nap.updatedAt = .now
-
-        if let pausedRemaining = nap.pausedRemainingSeconds {
-            nap.pausedRemainingSeconds = pausedRemaining + addedSeconds
-            alarms[index] = nap
-            persistence.saveUserAlarms(alarms)
-            let updatedNap = nap
-            await MainActor.run {
-                NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
-            }
+        guard let updatedTarget = nap.fixedTriggerDate, !nap.isPaused else {
+            await MainActor.run { NapCountdownLiveActivityManager.shared.sync(with: nap) }
             await WidgetSnapshotPublisher.flush()
             return .result()
         }
-
-        let updatedTarget = (nap.fixedTriggerDate ?? .now).addingTimeInterval(addedSeconds)
-        nap.fixedTriggerDate = updatedTarget
-        nap.isEnabled = true
-        nap.lifecycleState = .scheduled
-        alarms[index] = nap
-        persistence.saveUserAlarms(alarms)
 
         let defaultSharedSettings = persistence.loadDefaultSharedSettings()
         let effectiveDefaults = persistence.loadNapDefaultSharedSettings() ?? defaultSharedSettings
@@ -136,29 +114,22 @@ struct NapPauseIntent: LiveActivityIntent {
         guard persistence.loadWakeCheckSessions()[id] == nil else {
             return .result()
         }
-        var alarms = persistence.loadUserAlarms()
-        guard let index = alarms.firstIndex(where: { $0.id == id && $0.isNap }) else {
-            await MainActor.run {
-                NapCountdownLiveActivityManager.shared.stop()
-            }
+        var changed = false
+        guard let nap = persistence.updateNap(id, change: { nap in
+            guard !nap.isPaused else { return }
+            nap.pausedRemainingSeconds = nap.remainingSeconds(referenceDate: .now)
+            nap.isEnabled = false
+            nap.updatedAt = .now
+            changed = true
+        }) else {
+            await MainActor.run { NapCountdownLiveActivityManager.shared.stop() }
             return .result()
         }
-
-        var nap = alarms[index]
-        guard !nap.isPaused else {
-            let updatedNap = nap
-            await MainActor.run {
-                NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
-            }
+        guard changed else {
+            await MainActor.run { NapCountdownLiveActivityManager.shared.sync(with: nap) }
             await WidgetSnapshotPublisher.flush()
             return .result()
         }
-
-        nap.pausedRemainingSeconds = nap.remainingSeconds(referenceDate: .now)
-        nap.isEnabled = false
-        nap.updatedAt = .now
-        alarms[index] = nap
-        persistence.saveUserAlarms(alarms)
 
         try? AlarmManager.shared.stop(id: id)
         do {
@@ -202,32 +173,24 @@ struct NapResumeIntent: LiveActivityIntent {
         guard persistence.loadWakeCheckSessions()[id] == nil else {
             return .result()
         }
-        var alarms = persistence.loadUserAlarms()
-        guard let index = alarms.firstIndex(where: { $0.id == id && $0.isNap }) else {
-            await MainActor.run {
-                NapCountdownLiveActivityManager.shared.stop()
-            }
+        var changed = false
+        guard let nap = persistence.updateNap(id, change: { nap in
+            guard let remaining = nap.pausedRemainingSeconds else { return }
+            nap.fixedTriggerDate = Date.now.addingTimeInterval(remaining)
+            nap.pausedRemainingSeconds = nil
+            nap.isEnabled = true
+            nap.lifecycleState = .scheduled
+            nap.updatedAt = .now
+            changed = true
+        }) else {
+            await MainActor.run { NapCountdownLiveActivityManager.shared.stop() }
             return .result()
         }
-
-        var nap = alarms[index]
-        guard let remaining = nap.pausedRemainingSeconds else {
-            let updatedNap = nap
-            await MainActor.run {
-                NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
-            }
+        guard changed, let newTarget = nap.fixedTriggerDate else {
+            await MainActor.run { NapCountdownLiveActivityManager.shared.sync(with: nap) }
             await WidgetSnapshotPublisher.flush()
             return .result()
         }
-
-        let newTarget = Date.now.addingTimeInterval(remaining)
-        nap.fixedTriggerDate = newTarget
-        nap.pausedRemainingSeconds = nil
-        nap.isEnabled = true
-        nap.lifecycleState = .scheduled
-        nap.updatedAt = .now
-        alarms[index] = nap
-        persistence.saveUserAlarms(alarms)
 
         let defaultSharedSettings = persistence.loadDefaultSharedSettings()
         let effectiveDefaults = persistence.loadNapDefaultSharedSettings() ?? defaultSharedSettings

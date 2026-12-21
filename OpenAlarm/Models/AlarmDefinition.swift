@@ -56,6 +56,31 @@ struct OverrideState: Codable, Equatable, Sendable {
 // MARK: - Alarm Definition
 
 struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
+    static func orderedByTime(_ lhs: Self, _ rhs: Self) -> Bool {
+        (lhs.hour, lhs.minute, lhs.id.uuidString) < (rhs.hour, rhs.minute, rhs.id.uuidString)
+    }
+
+    /// A store save after a suspension must keep fields changed by an intent.
+    mutating func applyChanges(from old: Self, to new: Self) {
+        func apply<Value: Equatable>(_ key: WritableKeyPath<Self, Value>) {
+            if old[keyPath: key] != new[keyPath: key] { self[keyPath: key] = new[keyPath: key] }
+        }
+        apply(\.name)
+        apply(\.trigger)
+        apply(\.recurrence)
+        apply(\.type)
+        apply(\.deleteAfterUse)
+        apply(\.settingsMode)
+        apply(\.updatedAt)
+        apply(\.isEnabled)
+        apply(\.snoozeCount)
+        apply(\.changedWhileRunning)
+        apply(\.armedEditDate)
+        apply(\.lifecycleState)
+        apply(\.nextTriggerOverrideDate)
+        apply(\.activeOverride)
+    }
+
     // MARK: - Definition
     var id: UUID
     var name: String
@@ -469,7 +494,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
 
         lifecycleState = try container.decodeIfPresent(AlarmLifecycleState.self, forKey: .lifecycleState) ?? .scheduled
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? .now
-        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .now
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
     }
 
     func encode(to encoder: Encoder) throws {

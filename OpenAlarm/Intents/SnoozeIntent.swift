@@ -25,33 +25,9 @@ struct SnoozeIntent: LiveActivityIntent {
         }
 
         let persistence = AlarmPersistence(defaults: OpenAlarmSharedDefaults.userDefaults)
-        let defaultSharedSettings = persistence.loadDefaultSharedSettings()
-        var alarms = persistence.loadUserAlarms()
-
-        // Look up by direct ID first, then by bridge ID
-        var index = alarms.firstIndex(where: { $0.id == id })
-        if index == nil {
-            index = alarms.firstIndex(where: { $0.activeOverride?.bridgeAlarmIDs.contains(id) == true })
-        }
-        guard let index else {
-            try? AlarmManager.shared.stop(id: id)
-            await WidgetSnapshotPublisher.flush()
-            return .result()
-        }
-
-        var alarm = alarms[index]
-        let effectiveDefaults: SharedAlarmSettings = alarm.isNap
-            ? (persistence.loadNapDefaultSharedSettings() ?? defaultSharedSettings)
-            : defaultSharedSettings
-        let settings = alarm.resolvedSharedSettings(defaults: effectiveDefaults)
         let fired = AlertReferenceStore().reference(alarmKitID: id)
-        let ringtoneID = RingtoneCatalog.resolve(
-            fired?.ringtoneID
-                ?? LastRingtoneStore.lastRingtoneID(forAlarm: alarm.id)
-                ?? settings.ringtoneID
-        ).id
-
-        guard settings.canSnoozeAgain(currentCount: alarm.snoozeCount) else {
+        let result = AlarmIntentLifecycle.snooze(id: id, persistence: persistence, alarmManager: AlarmKitScheduler())
+        if case .limitReached(let alarms) = result {
             // A snooze press that cannot snooze (stale configuration still
             // showing the button) must behave like a stop, not silently
             // consume the ring: queue the disarm first, crash-safe, so the
@@ -70,24 +46,22 @@ struct SnoozeIntent: LiveActivityIntent {
             return .result()
         }
 
-        AlarmIntentLifecycle.clearEarlierDisarmForSnooze(
-            alarm: &alarm, alarms: alarms, persistence: persistence, alarmManager: AlarmKitScheduler()
-        )
-        alarm.snoozeCount += 1
-        alarm.updatedAt = .now
-
-        let snoozeSeconds = settings.snoozeDurationMinutes == 0
-            ? SchedulingConstants.debugSentinelSeconds
-            : TimeInterval(settings.snoozeDurationMinutes * 60)
-        let snoozeDate = Date.now.addingTimeInterval(snoozeSeconds)
-
-        if alarm.isNap {
-            alarm.fixedTriggerDate = snoozeDate
-            alarm.pausedRemainingSeconds = nil
+        guard case .snoozed(let alarm, let snoozeDate) = result else {
+            try? AlarmManager.shared.stop(id: id)
+            await WidgetSnapshotPublisher.flush()
+            return .result()
         }
+        let defaultSharedSettings = persistence.loadDefaultSharedSettings()
+        let effectiveDefaults: SharedAlarmSettings = alarm.isNap
+            ? (persistence.loadNapDefaultSharedSettings() ?? defaultSharedSettings)
+            : defaultSharedSettings
+        let settings = alarm.resolvedSharedSettings(defaults: effectiveDefaults)
+        let ringtoneID = RingtoneCatalog.resolve(
+            fired?.ringtoneID
+                ?? LastRingtoneStore.lastRingtoneID(forAlarm: alarm.id)
+                ?? settings.ringtoneID
+        ).id
 
-        alarms[index] = alarm
-        persistence.saveUserAlarms(alarms)
         AlertReferenceStore().record(
             AlertReference(
                 expectedFireDate: snoozeDate,

@@ -1,6 +1,12 @@
 import XCTest
 @testable import OpenAlarmSchedulingCore
 
+extension AlarmPersistence {
+    func saveUserAlarms(_ alarms: [UserAlarm]) {
+        XCTAssertTrue(updateUserAlarms(onCorruption: .replaceWith(alarms)) { $0 = alarms })
+    }
+}
+
 final class AlarmPersistenceTests: XCTestCase {
     private var suiteName: String!
     private var defaults: UserDefaults!

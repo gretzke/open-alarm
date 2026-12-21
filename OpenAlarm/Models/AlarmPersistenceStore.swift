@@ -77,9 +77,12 @@ final class AlarmPersistence: Sendable {
     static let corruptUserAlarmsKey = "OPENALARM_USER_ALARMS_CORRUPT_V1"
 
     func loadUserAlarms() -> [UserAlarm] {
-        guard let data = defaults.data(forKey: userAlarmsKey) else {
-            return []
-        }
+        loadUserAlarmsIfReadable() ?? []
+    }
+
+    func loadUserAlarmsIfReadable() -> [UserAlarm]? {
+        guard let stored = defaults.object(forKey: userAlarmsKey) else { return [] }
+        guard let data = stored as? Data else { return nil }
 
         do {
             return try JSONDecoder().decode([UserAlarm].self, from: data)
@@ -89,21 +92,62 @@ final class AlarmPersistence: Sendable {
             // make the loss permanent). Keep the first quarantined blob — it is
             // the closest to the last known-good state.
             Self.logger.error("Alarm store decode failed, quarantining blob: \(error.localizedDescription)")
-            if defaults.data(forKey: Self.corruptUserAlarmsKey) == nil {
-                defaults.set(data, forKey: Self.corruptUserAlarmsKey)
-            }
-            return []
+            quarantine(data)
+            return nil
         }
     }
 
-    func saveUserAlarms(_ alarms: [UserAlarm]) {
+    private func quarantine(_ data: Data) {
+        if defaults.data(forKey: Self.corruptUserAlarmsKey) == nil {
+            defaults.set(data, forKey: Self.corruptUserAlarmsKey)
+        }
+    }
+
+    private static let alarmLock = NSLock()
+
+    enum CorruptAlarmPolicy {
+        case refuse
+        case replaceWith([UserAlarm])
+    }
+
+    /// Intents and the store run in the app process, sometimes on different actors.
+    @discardableResult
+    func updateUserAlarms(
+        onCorruption policy: CorruptAlarmPolicy = .refuse,
+        _ change: (inout [UserAlarm]) -> Void
+    ) -> Bool {
+        var changed = false
+        let success = Self.alarmLock.withLock {
+            var alarms: [UserAlarm] = []
+            if let stored = defaults.object(forKey: userAlarmsKey) {
+                guard let data = stored as? Data,
+                      let decoded = try? JSONDecoder().decode([UserAlarm].self, from: data) else {
+                    guard case .replaceWith(let replacement) = policy else { return false }
+                    if let data = stored as? Data { quarantine(data) }
+                    changed = true
+                    return writeAlarms(replacement)
+                }
+                alarms = decoded
+            } else if case .replaceWith = policy {
+                // An explicit app save establishes local data even for an empty list.
+                changed = true
+            }
+            let original = alarms
+            change(&alarms)
+            changed = changed || original != alarms
+            return !changed || writeAlarms(alarms)
+        }
+        if success && changed { notificationCenter.post(name: .alarmDataDidChange, object: nil) }
+        return success
+    }
+
+    private func writeAlarms(_ alarms: [UserAlarm]) -> Bool {
         do {
-            let data = try JSONEncoder().encode(alarms)
-            defaults.set(data, forKey: userAlarmsKey)
-            notificationCenter.post(name: .alarmDataDidChange, object: nil)
+            defaults.set(try JSONEncoder().encode(alarms), forKey: userAlarmsKey)
+            return true
         } catch {
-            // Never delete the existing (good) data because a new encode failed.
             Self.logger.error("Alarm store encode failed, keeping previous data: \(error.localizedDescription)")
+            return false
         }
     }
 

@@ -3,7 +3,74 @@ import Foundation
 import UserNotifications
 #endif
 
+extension AlarmPersistence {
+    func updateNap(_ id: UUID, change: (inout UserAlarm) -> Void) -> UserAlarm? {
+        var updated: UserAlarm?
+        guard updateUserAlarms({ alarms in
+            guard let index = alarms.firstIndex(where: { $0.id == id && $0.isNap }) else { return }
+            change(&alarms[index])
+            updated = alarms[index]
+        }) else { return nil }
+        return updated
+    }
+}
+
 enum AlarmIntentLifecycle {
+    enum SnoozeResult {
+        case snoozed(UserAlarm, Date)
+        case limitReached([UserAlarm])
+        case notFound
+    }
+
+    @MainActor
+    static func snooze(
+        id: UUID, persistence: AlarmPersistence, alarmManager: any AlarmManagerScheduling,
+        defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults, now: Date = .now
+    ) -> SnoozeResult {
+        var result = SnoozeResult.notFound
+        let saved = persistence.updateUserAlarms { alarms in
+            guard let index = alarms.firstIndex(where: { $0.id == id })
+                    ?? alarms.firstIndex(where: { $0.activeOverride?.bridgeAlarmIDs.contains(id) == true }) else { return }
+            var alarm = alarms[index]
+            let settings = resolvedAlarm(for: alarm, persistence: persistence).settings
+            guard settings.canSnoozeAgain(currentCount: alarm.snoozeCount) else {
+                result = .limitReached(alarms)
+                return
+            }
+            clearEarlierDisarmForSnooze(
+                alarm: &alarm, alarms: alarms, persistence: persistence, alarmManager: alarmManager, defaults: defaults
+            )
+            let seconds = settings.snoozeDurationMinutes == 0 ? SchedulingConstants.debugSentinelSeconds
+                : TimeInterval(settings.snoozeDurationMinutes * 60)
+            let fireDate = now.addingTimeInterval(seconds)
+            alarm.snoozeCount += 1
+            alarm.updatedAt = now
+            if alarm.isNap {
+                alarm.fixedTriggerDate = fireDate
+                alarm.pausedRemainingSeconds = nil
+            }
+            alarms[index] = alarm
+            result = .snoozed(alarm, fireDate)
+        }
+        return saved ? result : .notFound
+    }
+
+    static func extendNap(id: UUID, minutes: Int, persistence: AlarmPersistence) -> UserAlarm? {
+        guard minutes > 0 else { return nil }
+        return persistence.updateNap(id) { nap in
+            let addedSeconds = TimeInterval(minutes * 60)
+            nap.durationMinutes = max(0, (nap.durationMinutes ?? 0) + minutes)
+            nap.updatedAt = .now
+            if let remaining = nap.pausedRemainingSeconds {
+                nap.pausedRemainingSeconds = remaining + addedSeconds
+            } else {
+                nap.fixedTriggerDate = (nap.fixedTriggerDate ?? .now).addingTimeInterval(addedSeconds)
+                nap.isEnabled = true
+                nap.lifecycleState = .scheduled
+            }
+        }
+    }
+
     struct ResolvedAlarm {
         var alarm: AlarmDefinition
         var settings: SharedAlarmSettings
@@ -245,11 +312,12 @@ enum AlarmIntentLifecycle {
         defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults,
         cancelNotification: @MainActor (String) -> Void
     ) async {
-        var alarms = persistence.loadUserAlarms()
-        let previousCount = alarms.count
-        alarms.removeAll { $0.id == napID }
-        persistence.saveUserAlarms(alarms)
-        if alarms.count < previousCount {
+        var deleted = false
+        persistence.updateUserAlarms { alarms in
+            deleted = alarms.contains { $0.id == napID }
+            alarms.removeAll { $0.id == napID }
+        }
+        if deleted {
             IntentDiagnostics.alarm(.delete, id: napID, reason: "nap-delete", defaults: defaults)
         }
         LastRingtoneStore.clear(forAlarm: napID, defaults: defaults)
@@ -354,48 +422,51 @@ extension AlarmIntentLifecycle {
         let references = AlertReferenceStore(defaults: defaults)
         for attempt in 0..<2 {
             let registrations = try? alarmManager.alarms
-            var alarms = persistence.loadUserAlarms()
-            guard let index = alarms.firstIndex(where: { $0.id == parentID }) else { return }
-            var alarm = alarms[index]
             let pending = persistence.loadPendingDisarmAlarmIDs()
             let now = Date.now
-            let ids = [parentID] + (alarm.activeOverride?.bridgeAlarmIDs ?? [])
-            var bridgeDates: [UUID: Date] = [:]
-            var pendingSnooze = false
-            for id in ids {
-                let reference = references.reference(alarmKitID: id)
-                if reference?.isPendingSnooze(at: now) == true { pendingSnooze = true }
-                bridgeDates[id] = reference?.expectedFireDate
-            }
-            var session = persistence.loadWakeCheckSessions()[parentID]
-            // The edited ring can arrive before the preceding check deadline.
-            if let previous = session, previous.precedesEditedRing(alarm, at: now) {
-                clearEarlierCheck(previous, alarm: &alarm, persistence: persistence, alarmManager: alarmManager, defaults: defaults)
-                session = nil
-            } else if let session, let backup = session.separateBackupID, session.deadlineAt <= now {
-                cancelForRestore(backup, alarmManager: alarmManager, defaults: defaults)
-            }
-            let decision = restoreDecision(
-                alarm: alarm, intentID: intentID, pending: pending,
-                session: session, bridgeDates: bridgeDates,
-                registrations: registrations, now: now, retry: attempt > 0, pendingSnooze: pendingSnooze
-            )
-            guard decision != .leave else { return }
-            alarm.snoozeCount = 0
-            if let date = alarm.armedEditDate, date <= now {
-                alarm.changedWhileRunning = false
-                alarm.armedEditDate = nil
-            }
-            let retired = decision == .register ? alarm.activeOverride : nil
-            if retired != nil {
-                if alarm.isSkippingNext { alarm.isEnabled = true }
-                alarm.activeOverride = nil
-                alarm.nextTriggerOverrideDate = nil
-            }
-            if alarm != alarms[index] {
+            var decision = RestoreDecision.leave
+            var retired: OverrideState?
+            var updated: AlarmDefinition?
+            let saved = persistence.updateUserAlarms { alarms in
+                guard let index = alarms.firstIndex(where: { $0.id == parentID }) else { return }
+                var alarm = alarms[index]
+                let ids = [parentID] + (alarm.activeOverride?.bridgeAlarmIDs ?? [])
+                var bridgeDates: [UUID: Date] = [:]
+                var pendingSnooze = false
+                for id in ids {
+                    let reference = references.reference(alarmKitID: id)
+                    if reference?.isPendingSnooze(at: now) == true { pendingSnooze = true }
+                    bridgeDates[id] = reference?.expectedFireDate
+                }
+                var session = persistence.loadWakeCheckSessions()[parentID]
+                // The edited ring can arrive before the preceding check deadline.
+                if let previous = session, previous.precedesEditedRing(alarm, at: now) {
+                    clearEarlierCheck(previous, alarm: &alarm, persistence: persistence, alarmManager: alarmManager, defaults: defaults)
+                    session = nil
+                } else if let session, let backup = session.separateBackupID, session.deadlineAt <= now {
+                    cancelForRestore(backup, alarmManager: alarmManager, defaults: defaults)
+                }
+                decision = restoreDecision(
+                    alarm: alarm, intentID: intentID, pending: pending,
+                    session: session, bridgeDates: bridgeDates,
+                    registrations: registrations, now: now, retry: attempt > 0, pendingSnooze: pendingSnooze
+                )
+                guard decision != .leave else { return }
+                alarm.snoozeCount = 0
+                if let date = alarm.armedEditDate, date <= now {
+                    alarm.changedWhileRunning = false
+                    alarm.armedEditDate = nil
+                }
+                retired = decision == .register ? alarm.activeOverride : nil
+                if retired != nil {
+                    if alarm.isSkippingNext { alarm.isEnabled = true }
+                    alarm.activeOverride = nil
+                    alarm.nextTriggerOverrideDate = nil
+                }
                 alarms[index] = alarm
-                persistence.saveUserAlarms(alarms)
+                updated = alarm
             }
+            guard saved, let alarm = updated else { return }
             if decision == .cancelWeekly {
                 cancelForRestore(parentID, alarmManager: alarmManager, defaults: defaults)
             }
@@ -437,25 +508,37 @@ extension AlarmIntentLifecycle {
                 continue
             }
 
-            var saved = persistence.loadUserAlarms()
-            let current = saved.first { $0.id == parentID }
-            let stillPending = persistence.loadPendingDisarmAlarmIDs()
-            let deadline = persistence.loadWakeCheckSessions()[parentID]?.deadlineAt
-            let reloaded = current.map { registration($0, persistence.loadDefaultSharedSettings()) }
-            if reloaded?.matchesParentRegistration(request) != true
-                || (!stillPending.contains(intentID) && !stillPending.contains(parentID))
-                || (deadline ?? .distantPast) > .now {
+            var needsRepair = false
+            var enabled = false
+            let committed = persistence.updateUserAlarms { alarms in
+                guard let index = alarms.firstIndex(where: { $0.id == parentID }) else {
+                    needsRepair = true
+                    return
+                }
+                let current = alarms[index]
+                enabled = current.isEnabled
+                let stillPending = persistence.loadPendingDisarmAlarmIDs()
+                let deadline = persistence.loadWakeCheckSessions()[parentID]?.deadlineAt
+                let reloaded = registration(current, persistence.loadDefaultSharedSettings())
+                guard reloaded.matchesParentRegistration(request),
+                      stillPending.contains(intentID) || stillPending.contains(parentID),
+                      (deadline ?? .distantPast) <= .now else {
+                    needsRepair = true
+                    return
+                }
+                if current.changedWhileRunning {
+                    if current.isRepeating {
+                        alarms[index].changedWhileRunning = false
+                    } else {
+                        alarms[index].armedEditDate = current.nextOneTimeDate(after: now)
+                    }
+                }
+            }
+            if committed && needsRepair {
                 let repaired = await repairAfterStop?(parentID, defaults)
-                if repaired != true, current?.isEnabled != true {
+                if repaired != true, !enabled {
                     cancelForRestore(parentID, alarmManager: alarmManager, defaults: defaults)
                 }
-            } else if alarm.changedWhileRunning, let index = saved.firstIndex(where: { $0.id == parentID }) {
-                if alarm.isRepeating {
-                    saved[index].changedWhileRunning = false
-                } else {
-                    saved[index].armedEditDate = alarm.nextOneTimeDate(after: now)
-                }
-                persistence.saveUserAlarms(saved)
             }
             return
         }

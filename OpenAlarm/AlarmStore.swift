@@ -330,8 +330,11 @@ final class AlarmStore: ObservableObject {
 
     // MARK: - Load
 
-    private func load() {
-        alarms = sortAlarms(persistence.loadUserAlarms())
+    private var lastLoadedAlarms: [UserAlarm] = []
+
+    private func load(_ stored: [UserAlarm]? = nil) {
+        alarms = sortAlarms(stored ?? persistence.loadUserAlarms())
+        lastLoadedAlarms = alarms
     }
 
     private func syncNapLiveActivity() {
@@ -446,9 +449,7 @@ final class AlarmStore: ObservableObject {
             defaultSharedSettings: defaultSharedSettings
         )
 
-        alarms.append(alarm)
-        alarms = sortAlarms(alarms)
-        saveAlarms()
+        try insertAlarm(alarm)
         if !alarm.isTryOut {
             backUpAlarmSettingsAfterLocalChange()
         }
@@ -787,9 +788,7 @@ final class AlarmStore: ObservableObject {
             targetDate: targetDate
         )
 
-        alarms.append(alarm)
-        alarms = sortAlarms(alarms)
-        saveAlarms()
+        try insertAlarm(alarm)
         backUpAlarmSettingsAfterLocalChange()
 
         await process(event: .enabled, for: alarm.id, reason: "nap-created")
@@ -903,9 +902,7 @@ final class AlarmStore: ObservableObject {
         )
         AlarmTypePolicy.normalizeOnWrite(&alarm)
 
-        alarms.append(alarm)
-        alarms = sortAlarms(alarms)
-        saveAlarms()
+        try insertAlarm(alarm)
 
         await process(event: .enabled, for: alarm.id, reason: "try-out")
     }
@@ -2176,7 +2173,7 @@ final class AlarmStore: ObservableObject {
         remoteStates = newRemoteStates
 
         // Pure reload — no cleanup, no deletion, no races with intents.
-        alarms = sortAlarms(persistedAlarms)
+        load(persistedAlarms)
         restoreLegacySnoozeMarks(incoming)
 
         rebuildRuntimePhases()
@@ -2418,8 +2415,36 @@ final class AlarmStore: ObservableObject {
 
     // MARK: - Persistence Helpers
 
-    private func saveAlarms() {
-        persistence.saveUserAlarms(alarms)
+    private func insertAlarm(_ alarm: UserAlarm) throws {
+        alarms.append(alarm)
+        alarms = sortAlarms(alarms)
+        guard saveAlarms() else {
+            alarms.removeAll { $0.id == alarm.id }
+            throw AlarmStoreError.scheduleFailed
+        }
+    }
+
+    @discardableResult
+    private func saveAlarms() -> Bool {
+        guard alarms != lastLoadedAlarms else { return true }
+        let previous = Dictionary(lastLoadedAlarms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let removed = Set(previous.keys).subtracting(alarms.map(\.id))
+        let changes = alarms.filter { previous[$0.id] != $0 }
+        // Keep indices in callers stable. Never resurrect an intent-deleted nap.
+        let saved = persistence.updateUserAlarms(onCorruption: .replaceWith(alarms)) { stored in
+            stored.removeAll { removed.contains($0.id) }
+            for alarm in changes {
+                if let index = stored.firstIndex(where: { $0.id == alarm.id }) {
+                    guard let old = previous[alarm.id] else { continue }
+                    stored[index].applyChanges(from: old, to: alarm)
+                } else if previous[alarm.id] == nil {
+                    stored.append(alarm)
+                }
+            }
+            stored = sortAlarms(stored)
+        }
+        if saved { lastLoadedAlarms = alarms }
+        return saved
     }
 
     private func observeICloudSettingsIfNeeded() {
@@ -2481,14 +2506,6 @@ final class AlarmStore: ObservableObject {
     }
 
     private func sortAlarms(_ alarms: [UserAlarm]) -> [UserAlarm] {
-        alarms.sorted { lhs, rhs in
-            if lhs.hour == rhs.hour {
-                if lhs.minute == rhs.minute {
-                    return lhs.id.uuidString < rhs.id.uuidString
-                }
-                return lhs.minute < rhs.minute
-            }
-            return lhs.hour < rhs.hour
-        }
+        alarms.sorted(by: UserAlarm.orderedByTime)
     }
 }
