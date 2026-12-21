@@ -81,7 +81,13 @@ final class AlarmKitScheduler: AlarmManagerScheduling {
         case .alerting: state = .alerting
         @unknown default: state = .unknown
         }
-        return ScheduledAlarm(id: alarm.id, state: state)
+        let schedule: ScheduledAlarm.ScheduleKind
+        switch alarm.schedule {
+        case .relative(let relative) where relative.repeats != .never: schedule = .recurring
+        case .fixed(let date): schedule = .fixed(date)
+        default: schedule = .unknown
+        }
+        return ScheduledAlarm(id: alarm.id, state: state, schedule: schedule)
     }
 }
 

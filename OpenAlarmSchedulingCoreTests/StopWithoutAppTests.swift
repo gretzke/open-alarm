@@ -4,8 +4,9 @@ import XCTest
 
 @MainActor
 final class StopWithoutAppTests: ActiveOccurrenceTestCase {
-    private var tasks = false
-    private var check = false
+    var tasks = false
+    var check = false
+    var shuffle = false
 
     override func setUp() async throws {
         visible = false
@@ -14,11 +15,15 @@ final class StopWithoutAppTests: ActiveOccurrenceTestCase {
     override var initialSettings: SharedAlarmSettings {
         var settings = super.initialSettings
         if !tasks { settings.tasks = [] }
+        if shuffle {
+            settings.setRingtoneShuffleEnabled(true)
+            settings.selectRingtone(RingtoneCatalog.all.first { $0.id != settings.ringtoneID }!.id)
+        }
         settings.wakeUpCheckEnabled = check
         return settings
     }
 
-    private func ringAfterSnoozes(_ occurrence: Occurrence, count: Int) async throws {
+    func ringAfterSnoozes(_ occurrence: Occurrence, count: Int) async throws {
         try await ring(occurrence, observed: false)
         for _ in 0..<count {
             try await snooze(occurrence, observed: false)
@@ -39,7 +44,9 @@ final class StopWithoutAppTests: ActiveOccurrenceTestCase {
             try await performStopIntent(id)
         }
         NotificationCenter.default.post(name: .disarmChallengeRequested, object: nil)
-        XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().contains(id))
+        let pending = persistence.loadPendingDisarmAlarmIDs()
+        let parent = references.reference(alarmKitID: id)?.parentAlarmID
+        XCTAssertTrue(pending.contains(id) || parent.map(pending.contains) == true)
         XCTAssertTrue(manager.alerting.isEmpty)
     }
 
@@ -72,7 +79,7 @@ final class StopWithoutAppTests: ActiveOccurrenceTestCase {
         try assertions("\(label) after background launch")
     }
 
-    private func assertWeekly(_ alarm: UserAlarm, _ step: String, backstop: UUID? = nil) {
+    func assertWeekly(_ alarm: UserAlarm, _ step: String, backstop: UUID? = nil) {
         let ids = Set(manager.requests.keys)
         XCTAssertEqual(ids.subtracting([alarm.id]), Set([backstop].compactMap { $0 }), step)
         guard case .primary(let parent, let schedule, _, _, _) = manager.requests[alarm.id] else {
@@ -109,7 +116,7 @@ final class StopWithoutAppTests: ActiveOccurrenceTestCase {
         }
     }
 
-    private func backstop(for id: UUID) throws -> UUID {
+    func backstop(for id: UUID) throws -> UUID {
         let slot = try XCTUnwrap(BackstopSlotStore.backstopID(forParent: id, defaults: defaults))
         guard case .forceClose(let parent, _, _, _) = manager.requests[slot] else {
             XCTFail("Missing backstop")
@@ -137,7 +144,7 @@ final class StopWithoutAppTests: ActiveOccurrenceTestCase {
         }
     }
 
-    private func ringingBackup() async throws -> Occurrence {
+    func ringingBackup() async throws -> Occurrence {
         tasks = true
         check = true
         let occurrence = try await prepare(.repeating)
@@ -203,7 +210,12 @@ final class StopWithoutAppTests: ActiveOccurrenceTestCase {
                         XCTAssertEqual(Set(manager.requests.keys), Set(ids.dropFirst(index + 1)))
                     }
                 }
-                XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), Set(ids))
+                XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), [occurrence.alarm.id])
+                let stored = try XCTUnwrap(persistence.loadUserAlarms().first)
+                XCTAssertTrue(stored.isEnabled)
+                XCTAssertNil(stored.activeOverride)
+                XCTAssertNil(stored.nextTriggerOverrideDate)
+                XCTAssertEqual(stored.snoozeCount, 0)
                 try await verify("G \(kind) snoozes=\(snoozes)") { assertWeekly(occurrence.alarm, $0) }
             }
         }

@@ -15,6 +15,9 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var failScheduleID: UUID?
     var failAllSchedules = false
     var onScheduleFailure: ((UUID) -> Void)?
+    var rejectDuplicateID = false
+    var retainStoppedID: UUID?
+    var beforeWrite: (@MainActor (UUID) async throws -> Void)?
     var failRead = false
     var holdID: UUID?
     var onHold: (() -> Void)?
@@ -24,7 +27,18 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var alarms: [ScheduledAlarm] {
         get throws {
             if failRead { throw CocoaError(.fileReadUnknown) }
-            return requests.keys.map { ScheduledAlarm(id: $0, state: alerting.contains($0) ? .alerting : .scheduled) }
+            return requests.map { id, request in
+                let schedule: ScheduledAlarm.ScheduleKind
+                switch request {
+                case .primary(_, .relative(_, _, let days), _, _, _) where !days.isEmpty:
+                    schedule = .recurring
+                case .primary(_, .fixed(let date), _, _, _), .bridge(_, _, .fixed(let date), _, _),
+                     .forceClose(_, let date, _, _), .wakeCheckBackup(_, let date, _, _):
+                    schedule = .fixed(date)
+                default: schedule = .unknown
+                }
+                return ScheduledAlarm(id: id, state: alerting.contains(id) ? .alerting : .scheduled, schedule: schedule)
+            }
         }
     }
 
@@ -66,6 +80,8 @@ final class FinishAlarmManager: AlarmManagerScheduling {
                 onHold?()
             }
         }
+        try await beforeWrite?(id)
+        if rejectDuplicateID, requests[id] != nil { throw CocoaError(.fileWriteFileExists) }
         requests[id] = configuration
         alerting.remove(id)
     }
@@ -78,7 +94,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     func stop(id: UUID) throws {
         calls.append(.stop(id))
         guard let request = requests[id] else { throw CocoaError(.fileNoSuchFile) }
-        guard alerting.remove(id) != nil else { return }
+        guard alerting.remove(id) != nil, id != retainStoppedID else { return }
         if case .primary(_, .relative(_, _, let days), _, _, _) = request, !days.isEmpty { return }
         requests[id] = nil
     }
@@ -411,6 +427,9 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             try? manager.stop(id: slot)
             try? manager.cancel(id: slot)
         }
+        await AlarmIntentLifecycle.restoreRegularRing(
+            parentID: parentID, intentID: id, persistence: persistence, alarmManager: manager, defaults: defaults
+        )
     }
 
     @discardableResult

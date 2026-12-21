@@ -186,7 +186,10 @@ final class AlarmDiagnosticsTests: WakeCheckFinishTestCase {
         }
         let normal = try await exercise(unusable: false)
         let unusable = try await exercise(unusable: true)
-        XCTAssertEqual(normal, ["schedule", "stop", "stop", "cancel", "schedule", "stop", "cancel", "schedule", "stop", "cancel"])
+        XCTAssertEqual(normal, [
+            "schedule", "stop", "stop", "cancel", "stop", "cancel", "schedule",
+            "stop", "cancel", "schedule", "stop", "cancel"
+        ])
         XCTAssertEqual(normal, unusable)
     }
 

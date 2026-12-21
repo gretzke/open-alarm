@@ -10,8 +10,24 @@ struct ScheduledAlarm: Sendable {
         case unknown
     }
 
+    enum ScheduleKind: Equatable, Sendable {
+        case recurring
+        case fixed(Date)
+        case unknown
+    }
+
     let id: UUID
     let state: State
+    var schedule: ScheduleKind = .unknown
+}
+
+extension AlarmTrigger {
+    var diagnosticTime: String {
+        switch self {
+        case .fixed(let date): date.ISO8601Format()
+        case .time(let hour, let minute): String(format: "%02d:%02d", hour, minute)
+        }
+    }
 }
 
 enum AlarmSchedule: Equatable, Sendable {

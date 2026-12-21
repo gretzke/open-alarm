@@ -36,15 +36,6 @@ private extension AlarmEvent {
     }
 }
 
-private extension AlarmTrigger {
-    var diagnosticTime: String {
-        switch self {
-        case .fixed(let date): date.ISO8601Format()
-        case .time(let hour, let minute): String(format: "%02d:%02d", hour, minute)
-        }
-    }
-}
-
 // MARK: - AlarmStore
 
 @MainActor
@@ -1465,6 +1456,9 @@ final class AlarmStore: ObservableObject {
             ringtoneID: ringtoneID
         )
         guard isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) else { return }
+        // Stop may already have restored the regular registration under this ID.
+        try? alarmManager.stop(id: alarmID)
+        cancelRegistration(id: alarmID, reason: "wake-check-backup")
         recordAlertReference(
             alarmKitID: alarmID,
             expectedFireDate: deadlineAt,
@@ -2244,10 +2238,10 @@ final class AlarmStore: ObservableObject {
                 event: .overrideRestored(bridgeAlarmIDs: Set(override.bridgeAlarmIDs)),
                 for: alarm.id
             )
+            // Stop can retire another override while the registration is in flight.
+            // Each change was already saved before scheduling.
+            load()
         }
-
-        alarms = sortAlarms(alarms)
-        saveAlarms()
     }
 
     // cleanupStaleAlarms removed — every alarm that fires goes through
