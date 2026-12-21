@@ -29,6 +29,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var beforeWrite: (@MainActor (UUID) async throws -> Void)?
     var failRead = false
     var failNextRead = false
+    var failReadCount = 0
     private(set) var readCount = 0
     var failNextSchedule = false
     var holdNextSchedule = false
@@ -40,8 +41,9 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var alarms: [ScheduledAlarm] {
         get throws {
             readCount += 1
-            if failRead || failNextRead {
+            if failRead || failNextRead || failReadCount > 0 {
                 failNextRead = false
+                failReadCount = max(0, failReadCount - 1)
                 throw CocoaError(.fileReadUnknown)
             }
             return requests.map { id, request in

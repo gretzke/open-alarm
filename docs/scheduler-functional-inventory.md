@@ -130,7 +130,7 @@ If the model, settings or session change during a successful Stop write, the app
 ## 11. Settings
 
 - R-11.1. Custom settings take priority. A nap uses nap defaults if present. Other alarms that use defaults inherit the global settings.
-- R-11.2. Settings changes apply Rule 1. The store replaces eligible registrations for unpaused, enabled or skipped alarms using those defaults. This includes future alarms during a failed read. A replacement clears stale snooze counts except on naps.
+- R-11.2. Settings changes apply Rule 1. The store replaces eligible registrations for unpaused, enabled or skipped alarms using those defaults. This includes future alarms during a failed read. If the last observed phase is ringing and no read confirms the end of that ring, the settings change leaves the registration alone. A replacement clears stale snooze counts except on naps.
 - R-11.3. Shared settings cover snooze, checks, tasks, volume and ringtones. The volume target ranges from 0 to 100 percent.
 - R-11.4. Nap duration, testing mode and Live Activity preferences persist separately. The default nap lasts 35 minutes.
 

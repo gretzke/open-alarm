@@ -1598,8 +1598,14 @@ final class AlarmStore: ObservableObject {
         var retained = [UUID]()
         let running = isRunning(current) { retained.append($0) }
         let rebuild = current.activeOverride != nil && current.isRepeating && !current.changedWhileRunning
-        if running && !rebuild && !current.hasArmedEdit {
-            if current.isRepeating && !current.changedWhileRunning && wakeCheckSessions[current.id] == nil {
+        // A settings change can wait while AlarmKit cannot confirm that the last observed ring is over.
+        var observedRing = false
+        if !running, case .alerting(let id) = runtimePhases[current.id] {
+            observedRing = (try? alarmManager.alarms)?.contains { $0.id == id && $0.state == .alerting } != false
+        }
+        if observedRing || (running && !rebuild && !current.hasArmedEdit) {
+            if current.isRepeating && current.activeOverride == nil && !current.changedWhileRunning
+                && wakeCheckSessions[current.id] == nil {
                 alarms[index].changedWhileRunning = true
                 saveAlarms()
             }

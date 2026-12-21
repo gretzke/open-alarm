@@ -15,6 +15,24 @@ extension StopWithoutAppTests {
         XCTAssertTrue(manager.alerting.contains(o.id), "Alarm silenced by defaults: \(manager.calls.dropFirst(start))")
     }
 
+    func testLaterWeeklyRingSurvivesSettingsWithFailedReads() async throws {
+        // Two failed reads, then an outage for the whole settings change.
+        for outage in [false, true] {
+            let o = try await prepare(.repeating, age: 24 * 3600 + 60)
+            try await ring(o)
+            XCTAssertEqual(o.store.runtimePhases[o.id], .alerting(alarmKitID: o.id))
+            let start = manager.calls.count
+            manager.failRead = outage
+            manager.failReadCount = outage ? 0 : 2
+            try await changeSettings(o)
+            manager.failRead = false
+            XCTAssertEqual(manager.failReadCount, 0)
+            XCTAssertEqual(manager.calls.count, start)
+            XCTAssertTrue(manager.alerting.contains(o.id))
+            XCTAssertTrue(try XCTUnwrap(persistence.loadUserAlarms().first).changedWhileRunning)
+        }
+    }
+
     func testRound4LegacyUpgradeDuringReadOutage() async throws {
         let o = try await prepare(.repeating)
         try await ring(o, observed: false)
