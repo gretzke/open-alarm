@@ -259,7 +259,6 @@ final class AlarmStore: ObservableObject {
             repaired = true
         }
         if repaired { saveAlarms() }
-        restoreLegacySnoozeMarks()
         rebuildRuntimePhases()
         observeAlarmUpdates()
 
@@ -342,6 +341,7 @@ final class AlarmStore: ObservableObject {
 
     func handleAppOpened() async {
         if let runtimeAlarms = try? alarmManager.alarms {
+            restoreLegacySnoozeMarks(runtimeAlarms)
             let registrations = runtimeAlarms
                 .map { "\($0.id.uuidString):\(String(describing: $0.state))" }
                 .joined(separator: ",")
@@ -445,6 +445,7 @@ final class AlarmStore: ObservableObject {
         _ alarm: UserAlarm, ignoringSession: Bool = false, keepBridge: (UUID) -> Void = { _ in }
     ) -> Bool {
         let snapshot = try? alarmManager.alarms
+        restoreLegacySnoozeMarks(snapshot)
         // Recover a finished check only after a successful read.
         if ignoringSession && snapshot == nil { return true }
         let now = Date.now
@@ -1956,10 +1957,12 @@ final class AlarmStore: ObservableObject {
     }
 
     // Builds 114 through 116 wrote the fire date without marking the snooze.
-    private func restoreLegacySnoozeMarks() {
+    private var needsSnoozeMigration = true
+
+    private func restoreLegacySnoozeMarks(_ registrations: [ScheduledAlarm]?) {
+        guard needsSnoozeMigration, let registrations else { return }
+        needsSnoozeMigration = false
         let now = Date.now
-        guard alarms.contains(where: { $0.snoozeCount > 0 }),
-              let registrations = try? alarmManager.alarms else { return }
         for alarm in alarms where alarm.snoozeCount > 0 && !alarm.isNap {
             let bridges = alarm.activeOverride?.bridgeAlarmIDs ?? []
             for entry in registrations where entry.id == alarm.id || bridges.contains(entry.id) {
@@ -1968,7 +1971,7 @@ final class AlarmStore: ObservableObject {
                       var ref = alertReferenceStore.reference(alarmKitID: entry.id), ref.isSnooze == nil,
                       abs(ref.expectedFireDate.timeIntervalSince(date)) < 1 else { continue }
                 if entry.id != alarm.id {
-                    guard alarm.isRepeating, let override = alarm.activeOverride,
+                    guard date.timeIntervalSince(now) <= 60 * 60, alarm.isRepeating, let override = alarm.activeOverride,
                           !BridgeDateCalculator.rebuiltBridgeDates(
                             hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,
                             override: override, nextTriggerOverrideDate: alarm.nextTriggerOverrideDate, referenceDate: now
@@ -1982,6 +1985,7 @@ final class AlarmStore: ObservableObject {
 
     func rebuildRuntimePhases() {
         let runtimeAlarms = try? alarmManager.alarms
+        restoreLegacySnoozeMarks(runtimeAlarms)
         let runtimeByID = Dictionary(uniqueKeysWithValues: (runtimeAlarms ?? []).map { ($0.id, $0) })
         if runtimeAlarms == nil { runtimePhases = [:] }
         let pendingDisarmIDs = persistence.loadPendingDisarmAlarmIDs()
@@ -2088,6 +2092,7 @@ final class AlarmStore: ObservableObject {
 
         // Pure reload — no cleanup, no deletion, no races with intents.
         alarms = sortAlarms(persistedAlarms)
+        restoreLegacySnoozeMarks(incoming)
 
         rebuildRuntimePhases()
         sweepStaleBackstops()

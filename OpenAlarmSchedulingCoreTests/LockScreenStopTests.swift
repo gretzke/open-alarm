@@ -294,3 +294,31 @@ extension StopWithoutAppTests {
         }
     }
 }
+
+extension StopWithoutAppTests {
+    func testReviewLegacyFirstReadFails() async throws {
+        let o = try await prepare(.repeating)
+        try await ring(o, observed: false)
+        let date = try await snooze(o, observed: false)
+        var ref = try XCTUnwrap(references.reference(alarmKitID: o.id))
+        ref.isSnooze = nil
+        references.record(ref, alarmKitID: o.id)
+        manager.failRead = true
+        let store = launchStore()
+        manager.failRead = false
+        await store.handleAppOpened()
+        try await changeSettings(Occurrence(kind: o.kind, alarm: o.alarm, store: store))
+        XCTAssertEqual(try manager.alarms.first { $0.id == o.id }?.schedule, .fixed(date))
+    }
+
+    func testReviewDistantBridgeIsNotALegacySnooze() async throws {
+        let o = try await prepare(.modified)
+        var saved = o.alarm
+        saved.snoozeCount = 1
+        persistence.saveUserAlarms([saved])
+        let date = Date.now.addingTimeInterval(7200)
+        try await register(saved, id: o.id, date: date, schedule: .fixed(date), settings: initialSettings)
+        _ = launchStore()
+        XCTAssertNil(references.reference(alarmKitID: o.id)?.isSnooze)
+    }
+}
