@@ -23,14 +23,7 @@ enum WidgetSnapshotRefresh {
             return try AlarmPersistence.shared.widgetSnapshot(registrations: registrations, now: .now)
         }, reload: reload)
         WidgetSnapshotPublisher.installed = publisher
-        for name in [Notification.Name.alarmDataDidChange, UIApplication.significantTimeChangeNotification,
-                     .NSSystemTimeZoneDidChange] {
-            let force = name != .alarmDataDidChange
-            // Observers have the same lifetime as the application.
-            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
-                Task { @MainActor in publisher.refresh(force: force) }
-            }
-        }
+        publisher.observeChanges(in: .default, significantTimeChange: UIApplication.significantTimeChangeNotification)
         publisher.refresh()
     }
 

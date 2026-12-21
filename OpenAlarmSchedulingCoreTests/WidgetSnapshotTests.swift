@@ -3,6 +3,12 @@ import XCTest
 
 @MainActor
 final class WidgetSnapshotTests: ActiveOccurrenceTestCase {
+    override func launchStore(manager: FinishAlarmManager? = nil, defaults: UserDefaults? = nil) -> AlarmStore {
+        // Injected suites skip the app's first-launch migration.
+        (defaults ?? self.defaults).set(true, forKey: AlarmPersistence.appGroupMigrationKey)
+        return super.launchStore(manager: manager, defaults: defaults)
+    }
+
     private func snapshot(at now: Date = .now) throws -> WidgetSnapshot {
         try persistence.widgetSnapshot(registrations: manager.alarms, now: now)
     }
@@ -184,16 +190,69 @@ extension WidgetSnapshotTests {
             try await ring(occurrence)
             if state == .snoozed { try await snooze(occurrence) }
             if state == .tasks { try await stopForTasks(occurrence) }
-            try await rearm(occurrence, toggle: false)
-            let held = try XCTUnwrap(manager.alarms.first { $0.id == occurrence.id })
-            guard case .relative(let hour, let minute, let days) = held.schedule else {
-                return XCTFail("No weekly registration after editing")
+            let alarm = try XCTUnwrap(occurrence.store.alarms.first)
+            var draft = AlarmDraft(alarm: alarm)
+            draft.time = .now.addingTimeInterval(7200)
+            try await occurrence.store.updateAlarm(alarm, with: draft)
+
+            let held = try manager.alarms.first { $0.id == alarm.id }
+            let expected: [WidgetSnapshot.Ring.Schedule]
+            switch held?.schedule {
+            case .relative(let hour, let minute, let days):
+                expected = [.wallClock(hour: hour, minute: minute, repeatDays: days)]
+            case .fixed(let date):
+                expected = held?.state == .scheduled && date > .now ? [.fixed(date)] : []
+            case nil: expected = []
             }
-            XCTAssertEqual(try snapshot().rings.first?.schedule, .wallClock(hour: hour, minute: minute, repeatDays: days))
+            XCTAssertEqual(try snapshot().rings.map(\.schedule), expected)
         }
     }
 
-    func testPublisherCoalescesDuringSnoozeAndDoesNotBlockScheduling() async throws {
+    func testSnapshotNeedsReadableDefaultsAndValidPendingIDs() throws {
+        XCTAssertThrowsError(try snapshot())
+        defaults.set(true, forKey: AlarmPersistence.appGroupMigrationKey)
+        XCTAssertTrue(try snapshot().rings.isEmpty)
+        let key = "OPENALARM_PENDING_DISARM_ALARM_IDS_V1"
+        let id = UUID().uuidString
+        for invalid in [[id, id], [id, "invalid"]] {
+            defaults.set(invalid, forKey: key)
+            XCTAssertThrowsError(try snapshot())
+        }
+        defaults.set(id, forKey: key)
+        XCTAssertThrowsError(try snapshot())
+    }
+
+    func testPersistenceSavesPublishWithoutManualRefresh() async throws {
+        defaults.set(true, forKey: AlarmPersistence.appGroupMigrationKey)
+        let store = WidgetSnapshotStore(defaults: defaults)
+        let alarm = UserAlarm(trigger: .time(hour: 7, minute: 0))
+        let registration = ScheduledAlarm(id: alarm.id, state: .scheduled, schedule: .runtimeSchedule(for: alarm))
+        let now = Date(timeIntervalSinceReferenceDate: 0)
+        let session = WakeCheckSession(alarmID: alarm.id, cycle: 1, checkAt: now,
+                                       deadlineAt: now.addingTimeInterval(60), notificationID: "test")
+
+        func checkSave(expectRing: Bool, save: (AlarmPersistence) -> Void) async {
+            let center = NotificationCenter()
+            let persistence = AlarmPersistence(defaults: defaults, notificationCenter: center)
+            let reloaded = XCTestExpectation(description: "Save published the snapshot")
+            let publisher = WidgetSnapshotPublisher(store: store, read: {
+                try persistence.widgetSnapshot(registrations: [registration], now: now)
+            }, reload: { reloaded.fulfill() })
+            publisher.observeChanges(in: center, significantTimeChange: .init("testTimeChange"))
+            save(persistence)
+            let result = await XCTWaiter.fulfillment(of: [reloaded], timeout: 2)
+            XCTAssertEqual(result, .completed)
+            withExtendedLifetime(publisher) {
+                XCTAssertEqual(store.read()?.rings.map(\.alarmID), expectRing ? [alarm.id] : [])
+            }
+        }
+        await checkSave(expectRing: true) { $0.saveUserAlarms([alarm]) }
+        await checkSave(expectRing: false) { $0.savePendingDisarmAlarmIDs([alarm.id]) }
+        await checkSave(expectRing: true) { $0.savePendingDisarmAlarmIDs([]) }
+        await checkSave(expectRing: false) { $0.saveWakeCheckSessions([alarm.id: session]) }
+    }
+
+    func testManualRefreshesCoalesceWhileSnoozeReplacesTheRegistration() async throws {
         let occurrence = try await prepare(.repeating)
         try await ring(occurrence)
         let store = WidgetSnapshotStore(defaults: defaults)

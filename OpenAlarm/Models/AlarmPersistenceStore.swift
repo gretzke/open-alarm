@@ -6,7 +6,7 @@ import os
 
 final class AlarmPersistence: Sendable {
     private static let logger = Logger(subsystem: "com.openalarm", category: "AlarmPersistence")
-    private static let appGroupMigrationKey = "OPENALARM_APP_GROUP_STORE_MIGRATED_V1"
+    static let appGroupMigrationKey = "OPENALARM_APP_GROUP_STORE_MIGRATED_V1"
 
     static let shared = AlarmPersistence(defaults: OpenAlarmSharedDefaults.userDefaults)
 
@@ -24,7 +24,10 @@ final class AlarmPersistence: Sendable {
     private let wakeCheckSessionsKey = "OPENALARM_WAKE_CHECK_SESSIONS_V1"
     private let pendingDisarmAlarmIDsKey = "OPENALARM_PENDING_DISARM_ALARM_IDS_V1"
     private let iCloudAlarmSettingsBackupSeededKey = "OPENALARM_ICLOUD_ALARM_SETTINGS_BACKUP_SEEDED_V1"
-    init(defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults) {
+    private let notificationCenter: NotificationCenter
+
+    init(defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults, notificationCenter: NotificationCenter = .default) {
+        self.notificationCenter = notificationCenter
         self.defaults = defaults
     }
 
@@ -97,7 +100,7 @@ final class AlarmPersistence: Sendable {
         do {
             let data = try JSONEncoder().encode(alarms)
             defaults.set(data, forKey: userAlarmsKey)
-            NotificationCenter.default.post(name: .alarmDataDidChange, object: nil)
+            notificationCenter.post(name: .alarmDataDidChange, object: nil)
         } catch {
             // Never delete the existing (good) data because a new encode failed.
             Self.logger.error("Alarm store encode failed, keeping previous data: \(error.localizedDescription)")
@@ -283,7 +286,7 @@ final class AlarmPersistence: Sendable {
             let array = Array(sessions.values)
             let data = try JSONEncoder().encode(array)
             defaults.set(data, forKey: wakeCheckSessionsKey)
-            NotificationCenter.default.post(name: .alarmDataDidChange, object: nil)
+            notificationCenter.post(name: .alarmDataDidChange, object: nil)
         } catch {
             Self.logger.error("Failed to encode wake check sessions: \(error.localizedDescription)")
         }
@@ -297,7 +300,7 @@ final class AlarmPersistence: Sendable {
 
     func savePendingDisarmAlarmIDs(_ ids: Set<UUID>) {
         saveUUIDSet(ids, forKey: pendingDisarmAlarmIDsKey)
-        NotificationCenter.default.post(name: .alarmDataDidChange, object: nil)
+        notificationCenter.post(name: .alarmDataDidChange, object: nil)
     }
 
     // MARK: - Private helpers
@@ -324,16 +327,16 @@ extension AlarmPersistence {
             guard let data = object as? Data else { throw CocoaError(.fileReadCorruptFile) }
             return try JSONDecoder().decode(T.self, from: data)
         }
+        // Before first unlock even an established suite can look empty.
+        guard defaults.bool(forKey: Self.appGroupMigrationKey) else { throw CocoaError(.fileReadNoPermission) }
         let alarms = try decode(userAlarmsKey, fallback: [UserAlarm]())
         let sessions = try decode(wakeCheckSessionsKey, fallback: [WakeCheckSession]())
         let byID = Dictionary(sessions.map { ($0.alarmID, $0) }, uniquingKeysWith: { first, _ in first })
         guard byID.count == sessions.count else { throw CocoaError(.fileReadCorruptFile) }
-        let pending = loadPendingDisarmAlarmIDs()
-        if let stored = defaults.object(forKey: pendingDisarmAlarmIDsKey) {
-            guard let raw = stored as? [String], pending.count == raw.count else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-        }
+        let stored = defaults.object(forKey: pendingDisarmAlarmIDsKey) ?? [String]()
+        guard let raw = stored as? [String] else { throw CocoaError(.fileReadCorruptFile) }
+        let pending = Set(raw.compactMap(UUID.init(uuidString:)))
+        guard pending.count == raw.count else { throw CocoaError(.fileReadCorruptFile) }
         let owners = Set(alarms.flatMap { [$0.id] + ($0.activeOverride?.bridgeAlarmIDs ?? []) })
         guard !registrations.contains(where: {
             owners.contains($0.id) && $0.state == .scheduled && $0.schedule == nil

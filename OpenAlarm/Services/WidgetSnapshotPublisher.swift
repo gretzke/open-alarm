@@ -17,6 +17,7 @@ final class WidgetSnapshotPublisher {
     private let store: WidgetSnapshotStore
     private let read: @Sendable () async throws -> WidgetSnapshot
     private let reload: @Sendable () -> Void
+    private var observations: Observations?
     private var running: Task<Void, Never>?
     private var lastReadable: WidgetSnapshot?
     private var dirty = false
@@ -30,6 +31,29 @@ final class WidgetSnapshotPublisher {
         self.store = store
         self.read = read
         self.reload = reload
+    }
+
+    private final class Observations {
+        let center: NotificationCenter
+        var tokens: [NSObjectProtocol] = []
+
+        init(center: NotificationCenter) { self.center = center }
+
+        deinit {
+            for token in tokens { center.removeObserver(token) }
+        }
+    }
+
+    func observeChanges(in center: NotificationCenter, significantTimeChange: Notification.Name) {
+        let observations = Observations(center: center)
+        for name in [Notification.Name.alarmDataDidChange, significantTimeChange, .NSSystemTimeZoneDidChange] {
+            let force = name != .alarmDataDidChange
+            let token = center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { @MainActor in self?.refresh(force: force) }
+            }
+            observations.tokens.append(token)
+        }
+        self.observations = observations
     }
 
     @discardableResult
