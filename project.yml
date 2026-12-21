@@ -45,6 +45,7 @@ targets:
       - path: OpenAlarm/LiveActivities/AlarmSoundLiveActivityAttributes.swift
       - path: OpenAlarm/LiveActivities/NapCountdownLiveActivityManager.swift
       - path: OpenAlarm/LiveActivities/NapCountdownLiveActivityAttributes.swift
+      - path: OpenAlarm/Shared/AppRoute.swift
       - path: OpenAlarm/Shared/OpenAlarmSharedDefaults.swift
       - path: OpenAlarm/Shared/BackstopSlotStore.swift
       - path: OpenAlarm/Shared/LastRingtoneStore.swift
