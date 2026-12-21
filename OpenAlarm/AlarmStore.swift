@@ -785,6 +785,12 @@ final class AlarmStore: ObservableObject {
 
     // MARK: - Settings
 
+    // SnoozeIntent can update another alarm before a settings change saves the whole list.
+    private func reloadAlarmsForSettingsChange() {
+        let saved = sortAlarms(persistence.loadUserAlarms())
+        if saved != alarms { alarms = saved }
+    }
+
     func updateDefaultSharedSettings(_ settings: SharedAlarmSettings) {
         guard defaultSharedSettings != settings else {
             // Saving unchanged settings is still an explicit user confirmation
@@ -807,6 +813,7 @@ final class AlarmStore: ObservableObject {
             guard let self else { return }
             let alarmIDs = self.alarms.map(\.id)
             for alarmID in alarmIDs {
+                self.reloadAlarmsForSettingsChange()
                 guard let alarm = self.alarms.first(where: { $0.id == alarmID }),
                       alarm.isEnabled, !alarm.isPaused,
                       case .useDefault = alarm.settingsMode else { continue }
@@ -877,6 +884,7 @@ final class AlarmStore: ObservableObject {
             guard let self else { return }
             let alarmIDs = self.alarms.map(\.id)
             for alarmID in alarmIDs {
+                self.reloadAlarmsForSettingsChange()
                 guard let alarm = self.alarms.first(where: { $0.id == alarmID }),
                       alarm.isEnabled, alarm.isNap, !alarm.isPaused,
                       case .useDefault = alarm.settingsMode else { continue }
@@ -928,6 +936,8 @@ final class AlarmStore: ObservableObject {
     // MARK: - Wake-Up Check
 
     func disableWakeUpCheckFeatureGlobally() async {
+        reloadAlarmsForSettingsChange()
+
         // Disable in global defaults
         var settings = defaultSharedSettings
         settings.wakeUpCheckEnabled = false
@@ -1903,9 +1913,6 @@ final class AlarmStore: ObservableObject {
 
     private func keepsRegistrationOnSettingsChange(_ alarm: UserAlarm) -> Bool {
         if hasDisarmInProgress(for: alarm) { return !alarm.isRepeating }
-        // SnoozeIntent can register the snooze before the store reloads it.
-        if let saved = persistence.loadUserAlarms().first(where: { $0.id == alarm.id }),
-           saved.snoozeCount > alarm.snoozeCount { return true }
         if case .alerting = runtimePhases[alarm.id] { return true }
         // A nap stores its snooze date as the trigger, so rescheduling keeps that time.
         let snoozeInFlight = alarm.snoozeCount > 0 && !alarm.isNap

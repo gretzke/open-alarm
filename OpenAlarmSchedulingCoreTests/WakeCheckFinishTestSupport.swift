@@ -323,7 +323,9 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
     ) async throws -> Date {
         let id = occurrence.id
         XCTAssertTrue(manager.alerting.contains(id))
-        var alarm = try XCTUnwrap(persistence.loadUserAlarms().first)
+        var alarms = persistence.loadUserAlarms()
+        let index = try XCTUnwrap(alarms.firstIndex { $0.id == occurrence.alarm.id })
+        var alarm = alarms[index]
         let settings = effectiveDefaults(occurrence)
         let resolved = alarm.resolvedSharedSettings(defaults: settings)
         XCTAssertTrue(resolved.canSnoozeAgain(currentCount: alarm.snoozeCount))
@@ -334,7 +336,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             alarm.fixedTriggerDate = date
             alarm.pausedRemainingSeconds = nil
         }
-        persistence.saveUserAlarms([alarm])
+        alarms[index] = alarm
+        persistence.saveUserAlarms(alarms)
         let tone = references.reference(alarmKitID: id)?.ringtoneID ?? settings.ringtoneID
         references.record(
             AlertReference(expectedFireDate: date, ringtoneID: tone, parentAlarmID: alarm.id), alarmKitID: id
@@ -442,7 +445,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         }
         XCTAssertEqual(store.disarmPresentation?.id, parent)
         let slot = try XCTUnwrap(BackstopSlotStore.backstopID(forParent: parent, defaults: defaults))
-        let settings = try XCTUnwrap(store.alarms.first).resolvedSharedSettings(defaults: effectiveDefaults(occurrence))
+        let settings = try XCTUnwrap(store.alarms.first { $0.id == parent })
+            .resolvedSharedSettings(defaults: effectiveDefaults(occurrence))
         // The next repeating registration can update the reference while tasks are visible.
         let tone = try XCTUnwrap(references.reference(alarmKitID: occurrence.id)?.ringtoneID)
         await store.completeDisarmChallenge(for: parent)
@@ -552,7 +556,15 @@ extension ActiveOccurrenceTestCase {
         let date = try await snooze(occurrence, observed: false)
         XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 0)
         XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, 1)
-        try await checkPreserved(occurrence, schedule: .fixed(date), alerting: false)
+        if kind == .nap {
+            let start = manager.calls.count
+            let id = occurrence.id
+            try await changeSettings(occurrence)
+            XCTAssertEqual(Array(manager.calls.dropFirst(start)), [.stop(id), .cancel(id), .schedule(id)])
+            assertRegistration(occurrence, schedule: .fixed(date), settings: effectiveDefaults(occurrence))
+        } else {
+            try await checkPreserved(occurrence, schedule: .fixed(date), alerting: false)
+        }
         await occurrence.store.handleAppOpened()
         XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 1)
         try await finish(occurrence)
