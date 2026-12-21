@@ -470,8 +470,11 @@ final class AlarmStore: ObservableObject {
         for id in [alarm.id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []) {
             let reference = alertReferenceStore.reference(alarmKitID: id)
             let due = snapshot == nil && reference?.isRecentlyDue(at: now) == true
-            let alerting = snapshot?.contains { $0.id == id && $0.state == .alerting } == true
-            if reference?.isPendingSnooze(at: now) == true || alerting || due {
+            let alerting = snapshot?.contains { $0.id == id && $0.state == .alerting }
+                ?? (runtimePhases[alarm.id] == .alerting(alarmKitID: id))
+            let legacy = needsSnoozeMigration && !alarm.isNap && alarm.snoozeCount > 0
+                && reference.map { $0.expectedFireDate > now && $0.expectedFireDate.timeIntervalSince(now) <= 3600 } == true
+            if reference?.isPendingSnooze(at: now) == true || alerting || due || legacy {
                 if id != alarm.id { keepBridge(id) }
                 running = true
             }
@@ -2041,7 +2044,9 @@ final class AlarmStore: ObservableObject {
         let runtimeAlarms = try? alarmManager.alarms
         restoreLegacySnoozeMarks(runtimeAlarms)
         let runtimeByID = Dictionary(uniqueKeysWithValues: (runtimeAlarms ?? []).map { ($0.id, $0) })
-        if runtimeAlarms == nil { runtimePhases = [:] }
+        if runtimeAlarms == nil {
+            runtimePhases = runtimePhases.filter { if case .alerting = $0.value { true } else { false } }
+        }
         let pendingDisarmIDs = persistence.loadPendingDisarmAlarmIDs()
 
         var healedLifecycleState = false
