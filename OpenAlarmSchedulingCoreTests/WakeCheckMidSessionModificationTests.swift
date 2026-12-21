@@ -46,7 +46,7 @@ final class WakeCheckMidSessionModificationTests: XCTestCase {
 
         XCTAssertFalse(manager.touchedIDs.contains(alarm.id))
         XCTAssertEqual(store.alarms.first?.lifecycleState, .awaitingWakeCheck)
-        XCTAssertTrue(store.wakeCheckSessions[alarm.id]?.modifiedDuringSession == true)
+        XCTAssertTrue(store.hasPendingEdit(alarm.id) == true)
     }
 
     func testUpdateNextOccurrenceReenablesSkippedAlarmAndCancelsOldBridges() async throws {
@@ -258,7 +258,7 @@ final class WakeCheckMidSessionModificationTests: XCTestCase {
 
         XCTAssertFalse(manager.touchedIDs.contains(alarm.id))
         // A settings change is not an edit of the alarm.
-        XCTAssertTrue(store.wakeCheckSessions[alarm.id]?.modifiedDuringSession == false)
+        XCTAssertTrue(store.hasPendingEdit(alarm.id) == false)
     }
 
     func testRebuildRuntimePhasesHealsAwaitingWakeCheckWithoutSession() async {
@@ -443,18 +443,15 @@ final class WakeCheckMidSessionModificationTests: XCTestCase {
             restoreAnchorDate: .now.addingTimeInterval(-60),
             lifecycleState: .scheduled
         )
-        // SnoozeIntent persists the parent's snooze count; the forward window
-        // only applies while the model shows a snooze in flight.
         alarm.snoozeCount = 1
         let bridgeID = try XCTUnwrap(alarm.activeOverride?.bridgeAlarmIDs.first)
         let (store, manager, _) = makeStore(alarm: alarm, withSession: false)
         AlertReferenceStore(defaults: defaults).record(
             AlertReference(
-                // A 45-minute snooze rewrite: inside the snoozed-bridge
-                // horizon, outside the backward due-bridge grace.
                 expectedFireDate: .now.addingTimeInterval(45 * 60),
                 ringtoneID: "classic.default",
-                parentAlarmID: alarm.id
+                parentAlarmID: alarm.id,
+                isSnooze: true
             ),
             alarmKitID: bridgeID
         )
@@ -600,6 +597,10 @@ final class WakeCheckMidSessionModificationTests: XCTestCase {
 
         await store.disableWakeUpCheckFeatureGlobally()
 
+        await store.settingsRescheduleTask?.value
+        XCTAssertTrue(manager.touchedIDs.isEmpty)
+        XCTAssertNotNil(store.wakeCheckSessions[alarm.id])
+        await store.confirmWakeUpCheck(for: alarm.id)
         XCTAssertTrue(manager.stopIDs.contains(alarm.id))
         XCTAssertTrue(manager.cancelIDs.contains(alarm.id))
         XCTAssertTrue(manager.scheduledIDs.contains(alarm.id))

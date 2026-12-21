@@ -196,17 +196,7 @@ enum AlarmStateMachine {
                 )
             }
 
-            if alarm.isRepeating {
-                return TransitionResult(
-                    phase: .scheduled(alarmKitIDs: [alarm.id]),
-                    effects: [
-                        .persist(bookkept(alarm, now: now, lifecycleState: .scheduled)),
-                        .scheduleAlarmKit(alarmID: alarm.id),
-                    ]
-                )
-            }
-
-            if modifiedDuringSession {
+            if alarm.isRepeating || modifiedDuringSession {
                 return TransitionResult(
                     phase: .scheduled(alarmKitIDs: [alarm.id]),
                     effects: [
@@ -263,7 +253,7 @@ enum AlarmStateMachine {
     // MARK: - Helpers
 
     /// Post-disarm branch logic. Priority is behavior-critical (R-4.3):
-    /// wake-check > override-bridge > fully disabled > repeating > deleteAfterUse > kept.
+    /// wake-check > override > disabled > repeating or edited > deleteAfterUse > kept.
     private static func completeDisarmChallenge(
         alarmKitID akID: UUID,
         alarm: AlarmDefinition,
@@ -280,7 +270,7 @@ enum AlarmStateMachine {
             )
         }
 
-        if let override = alarm.activeOverride, override.bridgeAlarmIDs.contains(akID) {
+        if let override = alarm.activeOverride {
             let remainingBridgeIDs = Set(override.bridgeAlarmIDs).subtracting([akID])
             return TransitionResult(
                 phase: .overrideActive(bridgeAlarmIDs: remainingBridgeIDs),
@@ -301,7 +291,7 @@ enum AlarmStateMachine {
             )
         }
 
-        if alarm.isRepeating {
+        if alarm.isRepeating || alarm.changedWhileRunning {
             return TransitionResult(
                 phase: .scheduled(alarmKitIDs: [alarm.id]),
                 effects: [
@@ -337,6 +327,7 @@ enum AlarmStateMachine {
     ) -> AlarmDefinition {
         var updated = alarm
         updated.snoozeCount = 0
+        if lifecycleState != .awaitingWakeCheck { updated.changedWhileRunning = false }
         if let isEnabled {
             updated.isEnabled = isEnabled
         }

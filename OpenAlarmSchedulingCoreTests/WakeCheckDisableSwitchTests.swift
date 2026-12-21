@@ -5,8 +5,15 @@ import XCTest
 @MainActor
 final class WakeCheckDisableSwitchTests: WakeCheckFinishTestCase {
     private func disable(_ store: AlarmStore) async {
+        let before = manager.calls
+        let sessions = store.wakeCheckSessions
+        let persisted = persistence.loadWakeCheckSessions()
         await store.disableWakeUpCheckFeatureGlobally()
         await store.settingsRescheduleTask?.value
+        XCTAssertEqual(store.wakeCheckSessions, sessions)
+        XCTAssertEqual(persistence.loadWakeCheckSessions(), persisted)
+        XCTAssertEqual(manager.calls, before)
+        XCTAssertFalse(store.defaultSharedSettings.wakeUpCheckEnabled)
     }
 
     private func checkSwitch(_ kind: Kind, _ outcome: Outcome) async throws {
@@ -14,6 +21,8 @@ final class WakeCheckDisableSwitchTests: WakeCheckFinishTestCase {
         let store = try await makeStore([alarm])
         try await startCheck(store, alarm.id)
         await disable(store)
+        guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Backup removed") }
+        await store.confirmWakeUpCheck(for: alarm.id)
         assertOutcome(outcome, store, alarm.id)
     }
 
@@ -35,6 +44,8 @@ final class WakeCheckDisableSwitchTests: WakeCheckFinishTestCase {
         try await startCheck(store, alarm.id)
         try await edit(store, alarm)
         await disable(store)
+        guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Backup removed") }
+        await store.confirmWakeUpCheck(for: alarm.id)
         assertOutcome(.rearmed, store, alarm.id)
     }
 
@@ -44,10 +55,12 @@ final class WakeCheckDisableSwitchTests: WakeCheckFinishTestCase {
         let store = try await makeStore([first, second])
         try await startCheck(store, first.id)
         try await startCheck(store, second.id)
+        await disable(store)
+        await store.confirmWakeUpCheck(for: second.id)
         let held = expectation(description: "Repeating schedule suspended")
         manager.holdID = first.id
         manager.onHold = { held.fulfill() }
-        let task = Task { await store.disableWakeUpCheckFeatureGlobally() }
+        let task = Task { await store.confirmWakeUpCheck(for: first.id) }
         let result = await XCTWaiter.fulfillment(of: [held], timeout: 2)
         await store.settingsRescheduleTask?.value
         XCTAssertEqual(result, .completed)
@@ -77,17 +90,14 @@ final class WakeCheckDisableSwitchTests: WakeCheckFinishTestCase {
             XCTAssertEqual(store.runtimePhases[alarm.id], .awaitingWakeCheck)
         }
 
+        let phase = store.runtimePhases[alarm.id]
+        let lifecycle = store.alarms.first?.lifecycleState
         await disable(store)
         XCTAssertNil(manager.requests[alarm.id])
-        XCTAssertNil(store.wakeCheckSessions[alarm.id])
+        XCTAssertNotNil(store.wakeCheckSessions[alarm.id])
         XCTAssertEqual(store.alarms.first?.isEnabled, true)
-        if state == .pending {
-            XCTAssertEqual(store.runtimePhases[alarm.id], .idle)
-            XCTAssertEqual(store.alarms.first?.lifecycleState, .scheduled)
-        } else {
-            XCTAssertEqual(store.runtimePhases[alarm.id], .awaitingDisarmChallenge(alarmKitID: alarm.id))
-            XCTAssertEqual(store.alarms.first?.lifecycleState, .awaitingDisarmChallenge)
-        }
+        XCTAssertEqual(store.runtimePhases[alarm.id], phase)
+        XCTAssertEqual(store.alarms.first?.lifecycleState, lifecycle)
         if state != .shown { await store.handleAppOpened() }
         XCTAssertEqual(store.disarmPresentation?.id, alarm.id)
         await store.completeDisarmChallenge(for: alarm.id)

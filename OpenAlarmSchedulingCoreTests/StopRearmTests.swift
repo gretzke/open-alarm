@@ -272,6 +272,11 @@ extension StopWithoutAppTests {
                     if complete { await store.completeDisarmChallenge(for: o.alarm.id) }
                     assertWeekly(o.alarm, "before \(action)")
                     try await mutate(action, store: store)
+                    if !complete && (action == .edit || action == .settings) {
+                        assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm),
+                                           settings: initialSettings, id: o.alarm.id)
+                        await store.completeDisarmChallenge(for: o.alarm.id)
+                    }
                     try assertMutation(action, original: o.alarm)
                 }
             }
@@ -335,7 +340,7 @@ extension StopWithoutAppTests {
             case .confirm:
                 await store.confirmWakeUpCheck(for: o.id)
             }
-            if action != .recovery { XCTAssertTrue(persistence.loadWakeCheckSessions().isEmpty) }
+            XCTAssertEqual(persistence.loadWakeCheckSessions().isEmpty, action == .confirm)
             XCTAssertEqual(try backstop(for: o.id), slot)
             assertWeekly(o.alarm, "\(action)", backstop: slot)
         }
@@ -393,6 +398,20 @@ extension StopWithoutAppTests {
             XCTAssertEqual(saved.activeOverride, o.alarm.activeOverride)
             XCTAssertTrue(saved.isSkippingNext)
             XCTAssertEqual(Set(manager.requests.keys), Set(try XCTUnwrap(saved.activeOverride).bridgeAlarmIDs.dropFirst()))
+        }
+    }
+
+    func testLateStopWithFailedReadKeepsMarkedSnooze() async throws {
+        for kind in [AlarmKind.repeating, .modified] {
+            tasks = true
+            let o = try await prepare(kind)
+            try await ring(o, observed: false)
+            let date = try await snooze(o, observed: false)
+            manager.failRead = true
+            try await performStopIntent(o.id)
+            XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, 1)
+            XCTAssertEqual(references.reference(alarmKitID: o.id)?.isSnooze, true)
+            assertRegistration(o, schedule: .fixed(date), settings: initialSettings)
         }
     }
 

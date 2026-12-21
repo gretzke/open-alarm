@@ -64,12 +64,11 @@ final class ActiveOccurrenceBaselineTests: ActiveOccurrenceTestCase {
                     let date = try XCTUnwrap(references.reference(alarmKitID: id)?.expectedFireDate)
                     try await changeSettings(occurrence, change)
                     let calls = Array(manager.calls.dropFirst(start))
+                    XCTAssertEqual(calls, [])
                     if kind == .repeating {
-                        XCTAssertEqual(calls, [.stop(id), .cancel(id), .schedule(id)])
                         assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm),
-                                           settings: effectiveDefaults(occurrence))
+                                           settings: initialSettings)
                     } else {
-                        XCTAssertEqual(calls, [])
                         XCTAssertNil(manager.requests[id])
                     }
                     XCTAssertEqual(occurrence.store.disarmPresentation?.id, shown ? id : nil)
@@ -102,18 +101,12 @@ final class ActiveOccurrenceBaselineTests: ActiveOccurrenceTestCase {
                 let updated = try XCTUnwrap(store.alarms.first?.activeOverride)
                 XCTAssertEqual(updated.restoreAnchorDate, original.restoreAnchorDate)
                 XCTAssertEqual(updated.bridgeAlarmIDs.count, SchedulingConstants.bridgeWindowSize)
-                XCTAssertTrue(Set(updated.bridgeAlarmIDs).isDisjoint(with: original.bridgeAlarmIDs))
-                let calls = manager.calls.dropFirst(start)
-                XCTAssertEqual(calls.count, original.bridgeAlarmIDs.count * 2 + updated.bridgeAlarmIDs.count)
-                for id in original.bridgeAlarmIDs {
-                    XCTAssertTrue(calls.contains(.stop(id)))
-                    XCTAssertTrue(calls.contains(.cancel(id)))
-                    XCTAssertNil(manager.requests[id])
-                }
-                for id in updated.bridgeAlarmIDs {
-                    XCTAssertTrue(calls.contains(.schedule(id)))
+                XCTAssertEqual(updated, original)
+                XCTAssertEqual(manager.calls.count, start)
+                XCTAssertNil(manager.requests[occurrence.id])
+                for id in original.bridgeAlarmIDs.dropFirst() {
                     let fire = try XCTUnwrap(references.reference(alarmKitID: id)?.expectedFireDate)
-                    assertRegistration(occurrence, schedule: .fixed(fire), settings: effectiveDefaults(occurrence), id: id)
+                    assertRegistration(occurrence, schedule: .fixed(fire), settings: initialSettings, id: id)
                 }
                 XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), [occurrence.id])
                 XCTAssertEqual(store.disarmPresentation?.id, shown ? parent : nil)
@@ -150,13 +143,9 @@ final class ActiveOccurrenceBaselineTests: ActiveOccurrenceTestCase {
         for napDefaults in [false, true] {
             for change in Change.allCases {
                 let occurrence = try await prepare(.nap, napDefaults: napDefaults)
-                let id = occurrence.id
                 try await ring(occurrence)
                 let date = try await snooze(occurrence)
-                let start = manager.calls.count
-                try await changeSettings(occurrence, change)
-                XCTAssertEqual(Array(manager.calls.dropFirst(start)), [.stop(id), .cancel(id), .schedule(id)])
-                assertRegistration(occurrence, schedule: .fixed(date), settings: effectiveDefaults(occurrence))
+                try await checkPreserved(occurrence, schedule: .fixed(date), change: change, alerting: false)
                 try await finish(occurrence)
             }
         }
@@ -178,26 +167,14 @@ final class ActiveOccurrenceBaselineTests: ActiveOccurrenceTestCase {
                 let start = manager.calls.count
                 if let change { try await changeSettings(occurrence, change) }
                 let calls = Array(manager.calls.dropFirst(start))
-                if change == .disable {
-                    XCTAssertFalse(manager.alerting.contains(id))
-                    var expected: [FinishAlarmManager.Call] = [.stop(id), .cancel(id)]
-                    if kind == .repeating {
-                        expected += [.schedule(id), .stop(id), .cancel(id), .schedule(id)]
-                        assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm),
-                                           settings: effectiveDefaults(occurrence))
-                    }
-                    XCTAssertEqual(calls, expected)
-                    assertOutcome(kind.outcome, store, id)
-                } else {
-                    XCTAssertEqual(calls, [])
-                    XCTAssertTrue(manager.alerting.contains(id))
-                    guard case .wakeCheckBackup(let alarm, let date, _, _) = manager.requests[id] else {
-                        return XCTFail("Missing ringing backup")
-                    }
-                    XCTAssertEqual(alarm.id, id)
-                    XCTAssertEqual(date, session.deadlineAt)
-                    try await finish(occurrence, cycle: 2)
+                XCTAssertEqual(calls, [])
+                XCTAssertTrue(manager.alerting.contains(id))
+                guard case .wakeCheckBackup(let alarm, let date, _, _) = manager.requests[id] else {
+                    return XCTFail("Missing ringing backup")
                 }
+                XCTAssertEqual(alarm.id, id)
+                XCTAssertEqual(date, session.deadlineAt)
+                try await finish(occurrence, cycle: 2)
             }
         }
     }

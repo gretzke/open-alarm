@@ -43,10 +43,13 @@ final class SettingsStaleSaveTests: ActiveOccurrenceTestCase {
             case .custom:
                 XCTAssertFalse(updated.customSharedSettings.wakeUpCheckEnabled)
             case .session:
+                XCTAssertNotNil(store.wakeCheckSessions[companion.id])
+                if case .wakeCheckBackup = manager.requests[companion.id] {} else { XCTFail("Backup removed") }
+                await store.confirmWakeUpCheck(for: companion.id)
                 assertOutcome(.off, store, companion.id)
             }
             XCTAssertEqual(saved.first { $0.id == id }?.snoozeCount, 1, "\(kind)")
-            let settings = kind == .nap ? effectiveDefaults(occurrence) : initialSettings
+            let settings = initialSettings
             assertRegistration(occurrence, schedule: .fixed(date), settings: settings)
             try await finish(occurrence)
         }

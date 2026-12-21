@@ -137,7 +137,7 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         XCTAssertEqual(Array(manager.calls.dropFirst(start)), [.stop(id), .cancel(id), .schedule(id)])
         try await checkRecovery(occurrence)
         let next = try XCTUnwrap(references.reference(alarmKitID: id))
-        XCTAssertLessThan(next.expectedFireDate.timeIntervalSinceNow, SchedulingConstants.snoozedBridgeHorizonSeconds)
+        XCTAssertLessThan(next.expectedFireDate.timeIntervalSinceNow, 65 * 60)
     }
 
     func testFailedBridgeRebuildAfterFailedSnoozeNearNextAlarm() async throws {
@@ -168,7 +168,7 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         XCTAssertEqual(Set(manager.requests.keys), Set(updated.bridgeAlarmIDs))
         let next = try XCTUnwrap(references.reference(alarmKitID: XCTUnwrap(updated.bridgeAlarmIDs.first)))
         XCTAssertGreaterThan(next.expectedFireDate, .now)
-        XCTAssertLessThan(next.expectedFireDate.timeIntervalSinceNow, SchedulingConstants.snoozedBridgeHorizonSeconds)
+        XCTAssertLessThan(next.expectedFireDate.timeIntervalSinceNow, 65 * 60)
     }
 
     func testMissedRepeatingSnooze() async throws {
@@ -180,5 +180,23 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         await occurrence.store.handleAppOpened()
         XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 1)
         try await checkRecovery(occurrence)
+    }
+}
+
+extension SettingsRegistrationRecoveryTests {
+    func testRescheduleClearsStaleSnoozeCountExceptForNaps() async throws {
+        for kind in [AlarmKind.kept, .disposable, .repeating, .nap] {
+            let o = try await prepare(kind)
+            try await failSnooze(o)
+            await o.store.handleAppOpened()
+            XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, 1)
+            try await changeSettings(o)
+            let expected = kind == .nap ? 1 : 0
+            XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, expected)
+            guard case .primary(let alarm, _, _, _, _) = manager.requests[o.id] else {
+                return XCTFail("Missing replacement for \(kind)")
+            }
+            XCTAssertEqual(alarm.snoozeCount, expected)
+        }
     }
 }

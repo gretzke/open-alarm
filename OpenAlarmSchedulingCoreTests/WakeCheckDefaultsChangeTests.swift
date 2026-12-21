@@ -88,7 +88,7 @@ final class WakeCheckDefaultsChangeTests: WakeCheckFinishTestCase {
         settings.wakeUpCheckEnabled = false
         store.updateDefaultSharedSettings(settings)
         await store.settingsRescheduleTask?.value
-        XCTAssertEqual(store.wakeCheckSessions[alarm.id]?.modifiedDuringSession, false)
+        XCTAssertEqual(store.hasPendingEdit(alarm.id), false)
         await store.disableWakeUpCheckFeatureGlobally()
         await store.settingsRescheduleTask?.value
     }

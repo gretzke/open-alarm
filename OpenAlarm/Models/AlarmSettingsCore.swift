@@ -16,12 +16,8 @@ enum SchedulingConstants {
     static let disarmBackstopSeconds: TimeInterval = 30
     /// How long a past firing registration remains resolvable after its AlarmKit ID is no longer active.
     static let referenceRetentionSeconds: TimeInterval = 24 * 60 * 60
-    /// A due primary or bridge registration may be ringing during this window
-    /// before StopIntent writes its pending-disarm ID.
+    /// Grace for a recent firing while Stop or an AlarmKit read is pending.
     static let dueBridgeGraceSeconds: TimeInterval = 15 * 60
-    /// With a positive snooze count, a primary or bridge reference in this
-    /// forward window can identify a pending snooze of up to 60 minutes.
-    static let snoozedBridgeHorizonSeconds: TimeInterval = 65 * 60
     /// Minimum wake-check grace extension when opening from a notification tap.
     static let wakeCheckGraceMinimumSeconds: TimeInterval = 60
     /// Deep-link nap extension bounds.
@@ -752,11 +748,17 @@ struct WakeCheckSession: Codable, Equatable, Sendable {
     var checkAt: Date
     var deadlineAt: Date
     var notificationID: String
-    var modifiedDuringSession: Bool
+    // Older versions stored edits here. New sessions omit this key.
+    private var legacyEdit: Bool?
+    var modifiedDuringSession: Bool {
+        get { legacyEdit == true }
+        set { legacyEdit = newValue ? true : nil }
+    }
     var ringtoneID: String?
 
     private enum CodingKeys: String, CodingKey {
-        case alarmID, cycle, checkAt, deadlineAt, notificationID, modifiedDuringSession, ringtoneID
+        case alarmID, cycle, checkAt, deadlineAt, notificationID, ringtoneID
+        case legacyEdit = "modifiedDuringSession"
     }
 
     init(
@@ -773,19 +775,8 @@ struct WakeCheckSession: Codable, Equatable, Sendable {
         self.checkAt = checkAt
         self.deadlineAt = deadlineAt
         self.notificationID = notificationID
-        self.modifiedDuringSession = modifiedDuringSession
+        self.legacyEdit = modifiedDuringSession ? true : nil
         self.ringtoneID = ringtoneID
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        alarmID = try container.decode(UUID.self, forKey: .alarmID)
-        cycle = try container.decode(Int.self, forKey: .cycle)
-        checkAt = try container.decode(Date.self, forKey: .checkAt)
-        deadlineAt = try container.decode(Date.self, forKey: .deadlineAt)
-        notificationID = try container.decode(String.self, forKey: .notificationID)
-        modifiedDuringSession = try container.decodeIfPresent(Bool.self, forKey: .modifiedDuringSession) ?? false
-        ringtoneID = try container.decodeIfPresent(String.self, forKey: .ringtoneID)
     }
 }
 

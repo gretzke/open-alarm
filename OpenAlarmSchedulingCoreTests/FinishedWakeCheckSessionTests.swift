@@ -154,10 +154,11 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
     func testEditedOneTimeAlarmStillFinishesAtCompletion() async throws {
         let o = try await checkWithDefaultsOff(.kept)
         try await editTime(o.store, hours: 2)
-        XCTAssertEqual(o.store.wakeCheckSessions[o.id]?.modifiedDuringSession, true)
+        XCTAssertEqual(o.store.hasPendingEdit(o.id), true)
         try await stopBackup(o)
         await o.store.completeDisarmChallenge(for: o.id)
-        assertOutcome(.off, o.store, o.id)
+        assertOutcome(.rearmed, o.store, o.id)
+        checkPrimary(try XCTUnwrap(o.store.alarms.first), "Saved edit")
         XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
     }
 

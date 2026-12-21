@@ -89,14 +89,20 @@ final class SettingsBridgeRebuildTests: ActiveOccurrenceTestCase {
         let rebuilt = try XCTUnwrap(saved.activeOverride)
         XCTAssertEqual(saved.nextTriggerOverrideDate, modified)
         XCTAssertEqual(rebuilt.restoreAnchorDate, anchor)
+        if duringCheck {
+            XCTAssertEqual(rebuilt.bridgeAlarmIDs, ids)
+            XCTAssertEqual(Set(manager.requests.keys).subtracting([alarm.id]), Set(ids.dropFirst()))
+            for (id, date) in zip(ids.dropFirst(), regular) {
+                assertRegistration(occurrence, schedule: .fixed(date), settings: initialSettings, id: id)
+            }
+            guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Missing backup") }
+            return
+        }
         XCTAssertTrue(Set(ids).isDisjoint(with: rebuilt.bridgeAlarmIDs))
         XCTAssertEqual(rebuilt.bridgeAlarmIDs.count, regular.count)
         XCTAssertEqual(Set(manager.requests.keys).subtracting([alarm.id]), Set(rebuilt.bridgeAlarmIDs))
         for (id, date) in zip(rebuilt.bridgeAlarmIDs, regular) {
             assertRegistration(occurrence, schedule: .fixed(date), settings: effectiveDefaults(occurrence), id: id)
-        }
-        if duringCheck {
-            guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Missing backup") }
         }
     }
 

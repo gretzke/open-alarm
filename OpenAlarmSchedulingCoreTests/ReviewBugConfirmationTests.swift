@@ -150,14 +150,8 @@ final class ReviewBugConfirmationTests: XCTestCase {
 
     // MARK: - D-review-2: rebuilt disarm phase must preserve bridge identity
 
-    /*
-     AlarmStore.rebuildRuntimePhases is outside the SPM package, but these
-     tests pin the reachable state-machine mechanism behind the store-side bug:
-     an active override only takes the override-bridge branch when the completed
-     AlarmKit ID is one of activeOverride.bridgeAlarmIDs. The store now resolves
-     the rebuilt phase's AlarmKit ID from the pending-disarm queue; rebuilding
-     with alarm.id instead makes the same completion take the repeating branch.
-     */
+    // A firing bridge consumes one slot. A regular ring already in progress
+    // when the user changes the next occurrence consumes none of the bridges.
 
     func testDisarmCompletionWithBridgeID_takesOverrideBranch() {
         let alarmID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
@@ -191,11 +185,12 @@ final class ReviewBugConfirmationTests: XCTestCase {
             alarm: alarm
         )
 
-        XCTAssertEqual(result.phase, .scheduled(alarmKitIDs: [alarmID]))
+        XCTAssertEqual(result.phase, .overrideActive(bridgeAlarmIDs: [bridgeID, remainingBridgeID]))
         XCTAssertEqual(result.effects, [
+            .cancelAlarmKit(ids: [alarmID]),
             .persist(bookkept(alarm, lifecycleState: .scheduled)),
-            .scheduleAlarmKit(alarmID: alarmID),
         ])
+        XCTAssertFalse(result.effects.contains(.scheduleAlarmKit(alarmID: alarmID)))
         XCTAssertFalse(result.effects.contains(.cancelAlarmKit(ids: [bridgeID])))
         XCTAssertFalse(result.effects.contains(.cancelAlarmKit(ids: [remainingBridgeID])))
     }

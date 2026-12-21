@@ -247,6 +247,18 @@ final class AlarmStore: ObservableObject {
 
         load()
         loadWakeCheckSessionsFromPersistence()
+        // Completion clears the pending ID before saving the final state.
+        // On launch only pending challenges can still be presented.
+        let pending = persistence.loadPendingDisarmAlarmIDs()
+        let parents = Set(pending.compactMap { resolveParentAlarm(for: $0)?.alarm.id })
+        var repaired = false
+        for index in alarms.indices where alarms[index].lifecycleState == .awaitingDisarmChallenge {
+            let id = alarms[index].id
+            guard !parents.contains(id) else { continue }
+            alarms[index].lifecycleState = wakeCheckSessions[id] == nil ? .scheduled : .awaitingWakeCheck
+            repaired = true
+        }
+        if repaired { saveAlarms() }
         rebuildRuntimePhases()
         observeAlarmUpdates()
 
@@ -350,28 +362,16 @@ final class AlarmStore: ObservableObject {
         syncNapLiveActivity()
     }
 
+    // Older versions could leave a finished session in storage. Allow the
+    // existing delivery grace period before recovering a disabled check.
     private func recoverFinishedWakeChecks() async {
-        for alarmID in wakeCheckSessions.keys {
-            guard let session = wakeCheckSessions[alarmID],
-                  Date.now.timeIntervalSince(session.deadlineAt) > SchedulingConstants.dueBridgeGraceSeconds,
-                  let alarm = alarms.first(where: { $0.id == alarmID }),
+        for (id, session) in wakeCheckSessions {
+            guard Date.now.timeIntervalSince(session.deadlineAt) > SchedulingConstants.dueBridgeGraceSeconds,
+                  let alarm = alarms.first(where: { $0.id == id }),
                   !resolvedSettingsForAlarm(alarm).wakeUpCheckEnabled,
-                  !hasDisarmInProgress(for: alarm),
-                  !keepsRegistrationOnSettingsChange(alarm),
-                  let registrations = try? alarmManager.alarms else { continue }
-
-            // A persisted check takes precedence over AlarmKit in rebuildRuntimePhases.
-            // The backup uses the parent ID even while an override owns the bridges.
-            let inProgress = registrations.contains { registration in
-                if registration.id == alarmID && alarm.snoozeCount > 0 { return true }
-                guard registration.state == .alerting || registration.state == .paused else { return false }
-                return resolveParentAlarm(for: registration.id)?.alarm.id == alarmID
-            }
-            guard !inProgress else { continue }
-
-            IntentDiagnostics.log("AlarmStore recovering finished wake check alarm=\(alarmID.uuidString)", defaults: defaults)
-            runtimePhases[alarmID] = .awaitingWakeCheck
-            await confirmWakeUpCheck(for: alarmID)
+                  !isRunning(alarm, ignoringSession: true) else { continue }
+            runtimePhases[id] = .awaitingWakeCheck
+            await confirmWakeUpCheck(for: id)
         }
     }
 
@@ -440,6 +440,37 @@ final class AlarmStore: ObservableObject {
 
     // MARK: - Update Alarm
 
+    private func isRunning(
+        _ alarm: UserAlarm, ignoringSession: Bool = false, keepBridge: (UUID) -> Void = { _ in }
+    ) -> Bool {
+        let snapshot = try? alarmManager.alarms
+        // Recover a finished check only after a successful read.
+        if ignoringSession && snapshot == nil { return true }
+        let now = Date.now
+        var running = false
+        for id in [alarm.id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []) {
+            let reference = alertReferenceStore.reference(alarmKitID: id)
+            let due = snapshot == nil && reference?.isRecentlyDue(at: now) == true
+            let alerting = snapshot?.contains { $0.id == id && $0.state == .alerting } == true
+            if reference?.isPendingSnooze(at: now) == true || alerting || due {
+                if id != alarm.id { keepBridge(id) }
+                running = true
+            }
+        }
+        let pending = persistence.loadPendingDisarmAlarmIDs()
+        return running || alarm.lifecycleState == .awaitingDisarmChallenge || disarmPresentation?.id == alarm.id
+            || (!ignoringSession && wakeCheckSessions[alarm.id] != nil)
+            || pending.contains { resolveParentAlarm(for: $0)?.alarm.id == alarm.id }
+    }
+
+    private func cancelReplacedBridges(_ ids: Set<UUID>) {
+        // Stop has already removed a pending bridge. Keep its reference for the challenge.
+        for id in ids.subtracting(persistence.loadPendingDisarmAlarmIDs()) {
+            try? alarmManager.stop(id: id)
+            try? alarmManager.cancel(id: id)
+        }
+    }
+
     func updateAlarm(_ alarm: UserAlarm, with draft: AlarmDraft, clearNextOverride: Bool = false) async throws {
         if permissionStatus != .authorized {
             let status = await requestPermissionIfNeeded()
@@ -448,7 +479,11 @@ final class AlarmStore: ObservableObject {
             }
         }
 
+        load()
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
+        let current = alarms[index]
+        var retained = [UUID]()
+        let running = isRunning(current) { retained.append($0) }
         let bridgeIDsToCancel = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
             .union(alarms[index].activeOverride?.bridgeAlarmIDs ?? [])
 
@@ -458,29 +493,23 @@ final class AlarmStore: ObservableObject {
             defaultSharedSettings: defaultSharedSettings
         )
 
-        if wakeCheckSessions[alarm.id] != nil {
-            updated.lifecycleState = .awaitingWakeCheck
+        if running {
+            updated.lifecycleState = current.lifecycleState
+            updated.snoozeCount = current.snoozeCount
+            updated.changedWhileRunning = true
+            // Retain the bridge mapping until Stop and Snooze have finished.
+            if !retained.isEmpty {
+                updated.activeOverride = current.activeOverride
+                updated.activeOverride?.bridgeAlarmIDs = retained
+            }
         }
-
+        cancelReplacedBridges(bridgeIDsToCancel.subtracting(retained))
         alarms[index] = updated
-
-        // Any schedule change clears overrides
-        alarms[index].activeOverride = nil
-        alarms[index].nextTriggerOverrideDate = nil
-
-        // Cancel bridge IDs from both snapshots: the caller may be stale.
-        for bridgeID in bridgeIDsToCancel {
-            try? alarmManager.stop(id: bridgeID)
-            try? alarmManager.cancel(id: bridgeID)
-        }
-
         alarms = sortAlarms(alarms)
         saveAlarms()
         backUpAlarmSettingsAfterLocalChange()
 
-        markWakeCheckSessionModified(for: alarm.id)
-
-        await process(event: .updated, for: alarm.id)
+        if !running { await process(event: .updated, for: alarm.id) }
     }
 
     // MARK: - Update Next Alarm Occurrence
@@ -493,50 +522,52 @@ final class AlarmStore: ObservableObject {
             }
         }
 
+        load()
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
+        let time = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: draft.time)
+        await activateOverride(at: index, modifiedTime: (time.hour ?? alarm.hour, time.minute ?? alarm.minute))
+    }
+
+    private func activateOverride(at index: Int, modifiedTime: (hour: Int, minute: Int)?) async {
+        let alarm = alarms[index]
         guard alarm.isRepeating else { return }
-
-        let calendar = Calendar.autoupdatingCurrent
-        let draftComponents = calendar.dateComponents([.hour, .minute], from: draft.time)
-        let modifiedHour = draftComponents.hour ?? alarm.hour
-        let modifiedMinute = draftComponents.minute ?? alarm.minute
-
+        let kind: OverrideKind = modifiedTime == nil ? .skipNext : .modifyNext
+        var retained = [UUID]()
+        let running = isRunning(alarm) { retained.append($0) }
         let result = BridgeDateCalculator.bridgeDates(
             hour: alarm.hour, minute: alarm.minute,
             repeatDays: alarm.repeatDays,
-            overrideKind: .modifyNext,
-            modifiedTime: (hour: modifiedHour, minute: modifiedMinute),
-            referenceDate: .now,
-            calendar: calendar
+            overrideKind: kind,
+            modifiedTime: modifiedTime,
+            referenceDate: .now
         )
 
-        // Cancel existing override if any
-        if let existingOverride = alarms[index].activeOverride {
-            for bridgeID in existingOverride.bridgeAlarmIDs {
-                try? alarmManager.stop(id: bridgeID)
-                try? alarmManager.cancel(id: bridgeID)
-            }
-        }
+        cancelReplacedBridges(Set(alarm.activeOverride?.bridgeAlarmIDs ?? []).subtracting(retained))
 
         let bridgeIDs = (0..<SchedulingConstants.bridgeWindowSize).map { _ in UUID() }
 
         alarms[index].activeOverride = OverrideState(
-            kind: .modifyNext,
-            bridgeAlarmIDs: bridgeIDs,
+            kind: kind,
+            bridgeAlarmIDs: retained + bridgeIDs,
             restoreAnchorDate: result.restoreAnchorDate
         )
-        alarms[index].nextTriggerOverrideDate = result.bridgeDates[0]  // the modified first bridge date
-        alarms[index].isEnabled = true
-        alarms[index].snoozeCount = 0
+        alarms[index].nextTriggerOverrideDate = kind == .modifyNext ? result.bridgeDates[0] : nil
+        alarms[index].isEnabled = kind == .modifyNext
+        if !running { alarms[index].snoozeCount = 0 }
+        alarms[index].changedWhileRunning = false
         alarms[index].updatedAt = .now
         alarms = sortAlarms(alarms)
         saveAlarms()
         backUpAlarmSettingsAfterLocalChange()
 
-        markWakeCheckSessionModified(for: alarm.id)
-
-        // Cancel canonical schedule and enter override phase via the state machine
-        await process(event: .overrideActivated(bridgeAlarmIDs: Set(bridgeIDs)), for: alarm.id)
+        if !running {
+            await process(event: .overrideActivated(bridgeAlarmIDs: Set(bridgeIDs)), for: alarm.id)
+        } else if let parent = try? alarmManager.alarms.first(where: { $0.id == alarm.id }),
+                  parent.state == .scheduled, parent.schedule?.isRecurring == true {
+            // Stop can leave a weekly registration for the next ring while tasks are open.
+            try? alarmManager.stop(id: alarm.id)
+            cancelRegistration(id: alarm.id, reason: "override-after-stop")
+        }
 
         // Schedule bridge alarms
         guard let parentAlarm = alarms.first(where: { $0.id == alarm.id }) else { return }
@@ -557,6 +588,7 @@ final class AlarmStore: ObservableObject {
             }
         }
 
+        load()
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
         guard alarms[index].activeOverride?.kind == .modifyNext else { return }
 
@@ -646,8 +678,8 @@ final class AlarmStore: ObservableObject {
             }
         }
 
+        load()
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
-        let hasWakeCheckSession = wakeCheckSessions[alarm.id] != nil
 
         // Un-skip: toggling on while skip-next is active
         if enabled, alarms[index].activeOverride?.kind == .skipNext {
@@ -658,14 +690,16 @@ final class AlarmStore: ObservableObject {
 
         // Skip-next: only for repeating alarms
         if !enabled, skipNext == true, alarm.isRepeating {
-            await activateSkipNext(alarmIndex: index)
-            backUpAlarmSettingsAfterLocalChange()
+            await activateOverride(at: index, modifiedTime: nil)
             return
         }
 
         // Normal enable/disable
+        let running = enabled && isRunning(alarms[index])
         alarms[index].isEnabled = enabled
-        alarms[index].snoozeCount = 0
+        if !enabled { alertReferenceStore.clear(alarmKitID: alarm.id) }
+        alarms[index].changedWhileRunning = running
+        if !running { alarms[index].snoozeCount = 0 }
         alarms[index].updatedAt = .now
 
         // If disabling and there's an active override, clear it
@@ -678,7 +712,7 @@ final class AlarmStore: ObservableObject {
             alarms[index].nextTriggerOverrideDate = nil
         }
 
-        if enabled, !hasWakeCheckSession {
+        if enabled, !running {
             alarms[index].lifecycleState = .scheduled
         }
 
@@ -686,8 +720,7 @@ final class AlarmStore: ObservableObject {
         saveAlarms()
         backUpAlarmSettingsAfterLocalChange()
 
-        markWakeCheckSessionModified(for: alarm.id)
-
+        guard !running else { return }
         await process(event: enabled ? .enabled : .disabled, for: alarm.id, reason: enabled ? "enabled" : "disabled")
     }
 
@@ -842,12 +875,6 @@ final class AlarmStore: ObservableObject {
 
     // MARK: - Settings
 
-    // SnoozeIntent can update another alarm before a settings change saves the whole list.
-    private func reloadAlarmsForSettingsChange() {
-        let saved = sortAlarms(persistence.loadUserAlarms())
-        if saved != alarms { alarms = saved }
-    }
-
     func updateDefaultSharedSettings(_ settings: SharedAlarmSettings) {
         guard defaultSharedSettings != settings else {
             // Saving unchanged settings is still an explicit user confirmation
@@ -862,21 +889,17 @@ final class AlarmStore: ObservableObject {
         persistence.saveDefaultSharedSettings(settings)
         backUpAlarmSettingsAfterLocalChange()
 
-        // Reschedule all enabled alarms using defaults so new config takes effect.
-        // This includes naps — settings are pointers, changes propagate immediately.
+        // Running alarms pick up the defaults when their current occurrence ends.
         let previousTask = settingsRescheduleTask
         settingsRescheduleTask = Task { @MainActor [weak self, previousTask] in
             await previousTask?.value
             guard let self else { return }
-            let alarmIDs = self.alarms.map(\.id)
-            for alarmID in alarmIDs {
-                self.reloadAlarmsForSettingsChange()
-                guard let alarm = self.alarms.first(where: { $0.id == alarmID }),
-                      alarm.isEnabled, !alarm.isPaused,
-                      case .useDefault = alarm.settingsMode else { continue }
-                // Skip naps that have their own nap defaults
-                if alarm.isNap, self.napDefaultSharedSettings != nil { continue }
-                await self.forceRescheduleAlarm(alarm)
+            for alarm in self.alarms where !alarm.isFullyDisabled && !alarm.isPaused {
+                if case .useDefault = alarm.settingsMode {
+                    // Skip naps that have their own nap defaults
+                    if alarm.isNap, self.napDefaultSharedSettings != nil { continue }
+                    await self.forceRescheduleAlarm(alarm)
+                }
             }
         }
     }
@@ -939,13 +962,10 @@ final class AlarmStore: ObservableObject {
         settingsRescheduleTask = Task { @MainActor [weak self, previousTask] in
             await previousTask?.value
             guard let self else { return }
-            let alarmIDs = self.alarms.map(\.id)
-            for alarmID in alarmIDs {
-                self.reloadAlarmsForSettingsChange()
-                guard let alarm = self.alarms.first(where: { $0.id == alarmID }),
-                      alarm.isEnabled, alarm.isNap, !alarm.isPaused,
-                      case .useDefault = alarm.settingsMode else { continue }
-                await self.forceRescheduleAlarm(alarm)
+            for alarm in self.alarms where alarm.isEnabled && alarm.isNap && !alarm.isPaused {
+                if case .useDefault = alarm.settingsMode {
+                    await self.forceRescheduleAlarm(alarm)
+                }
             }
         }
     }
@@ -993,8 +1013,7 @@ final class AlarmStore: ObservableObject {
     // MARK: - Wake-Up Check
 
     func disableWakeUpCheckFeatureGlobally() async {
-        reloadAlarmsForSettingsChange()
-
+        load()
         // Disable in global defaults
         var settings = defaultSharedSettings
         settings.wakeUpCheckEnabled = false
@@ -1016,86 +1035,20 @@ final class AlarmStore: ObservableObject {
             }
         }
 
-        // Cancel all active wake-check sessions, then restore normal lifecycle
-        // reconstruction and canonical scheduling for the affected alarms.
-        let sessions = wakeCheckSessions
-        var alarmIDsToFinish: [UUID] = []
-        var alarmIDsToRearm: [UUID] = []
-        for (alarmID, session) in sessions {
-            wakeCheckNotificationService.cancelNotification(id: session.notificationID)
-            try? alarmManager.stop(id: alarmID)
-            cancelRegistration(id: alarmID, reason: "wake-check-disabled")
-
-            guard let index = alarms.firstIndex(where: { $0.id == alarmID }) else { continue }
-            let alarm = alarms[index]
-            if alarm.isEnabled, !alarm.isRepeating, alarm.activeOverride == nil, !session.modifiedDuringSession {
-                if !hasDisarmInProgress(for: alarm) {
-                    alarmIDsToFinish.append(alarmID)
-                } else if alarm.lifecycleState == .awaitingDisarmChallenge {
-                    let id: UUID
-                    if case .awaitingDisarmChallenge(let activeID) = runtimePhases[alarmID] {
-                        id = activeID
-                    } else {
-                        id = pendingDisarmAlarmKitID(for: alarm, pendingIDs: persistence.loadPendingDisarmAlarmIDs())
-                    }
-                    runtimePhases[alarmID] = .awaitingDisarmChallenge(alarmKitID: id)
-                } else {
-                    // The pending stop will start the challenge when the app opens.
-                    alarms[index].lifecycleState = .scheduled
-                    runtimePhases[alarmID] = .idle
-                }
-                changed = true
-                continue
-            }
-            alarms[index].lifecycleState = .scheduled
-            if alarms[index].isEnabled, alarms[index].activeOverride == nil {
-                runtimePhases[alarmID] = .idle
-                alarmIDsToRearm.append(alarmID)
-            } else if let override = alarms[index].activeOverride {
-                runtimePhases[alarmID] = .overrideActive(bridgeAlarmIDs: Set(override.bridgeAlarmIDs))
-            } else {
-                runtimePhases[alarmID] = .idle
-            }
-            changed = true
-        }
-        wakeCheckSessions.removeAll()
-        persistence.saveWakeCheckSessions(wakeCheckSessions)
-
-        // Clear pending confirmation IDs
-        persistence.savePendingWakeUpCheckShowConfirmUIIDs([])
-        wakeUpCheckConfirmationPresentation = nil
-
-        if changed {
-            saveAlarms()
-        }
-
-        // Finish before the first schedule can suspend and let the settings task run.
-        for alarmID in alarmIDsToFinish {
-            runtimePhases[alarmID] = .awaitingWakeCheck
-            await process(event: .wakeCheckConfirmed(modifiedDuringSession: false), for: alarmID)
-        }
-
-        // Re-arm before returning so a suspension right after this call cannot
-        // leave enabled alarms unregistered. Eligibility is re-checked per
-        // alarm: earlier iterations suspend, and a concurrent mutation may
-        // have disabled or deleted an alarm in the meantime.
-        for alarmID in alarmIDsToRearm {
-            guard let alarm = alarms.first(where: { $0.id == alarmID }),
-                  alarm.isEnabled,
-                  alarm.activeOverride == nil,
-                  wakeCheckSessions[alarmID] == nil else { continue }
-            await process(event: .enabled, for: alarmID, reason: "wake-check-disabled")
-        }
+        if changed { saveAlarms() }
     }
 
-    private func endWakeCheckSession(for alarmID: UUID, session: WakeCheckSession, reason: String) {
+    @discardableResult
+    private func endWakeCheckSession(for alarmID: UUID, session: WakeCheckSession, reason: String) -> Bool {
         // Clean up grace tracking
         var graceApplied = loadGraceAppliedIDs()
         graceApplied.remove(alarmID)
         saveGraceAppliedIDs(graceApplied)
 
         wakeCheckNotificationService.cancelNotification(id: session.notificationID)
-        let keepWeekly = disarmPresentation?.id == alarmID && {
+        let tasksPending = disarmPresentation?.id == alarmID
+            || persistence.loadPendingDisarmAlarmIDs().contains { resolveParentAlarm(for: $0)?.alarm.id == alarmID }
+        let keepWeekly = tasksPending && {
             guard let registrations = try? alarmManager.alarms else { return true }
             return registrations.first { $0.id == alarmID }?.schedule?.isRecurring == true
         }()
@@ -1116,25 +1069,21 @@ final class AlarmStore: ObservableObject {
         if wakeUpCheckConfirmationPresentation?.id == alarmID {
             wakeUpCheckConfirmationPresentation = nil
         }
+        return tasksPending
     }
 
     func confirmWakeUpCheck(for alarmID: UUID) async {
         guard let session = wakeCheckSessions[alarmID] else { return }
-        endWakeCheckSession(for: alarmID, session: session, reason: "wake-check-confirmed")
+        let tasksPending = endWakeCheckSession(for: alarmID, session: session, reason: "wake-check-confirmed")
+        guard !tasksPending else { return }
+        clearEditedOverride(for: alarmID)
 
         // Restore alarm state via state machine
         guard let alarm = alarms.first(where: { $0.id == alarmID }) else { return }
 
-        let currentPhase = runtimePhases[alarmID] ?? .awaitingWakeCheck
-        let settings = resolvedSettingsForAlarm(alarm)
-        let result = AlarmStateMachine.transition(
-            current: currentPhase,
-            event: .wakeCheckConfirmed(modifiedDuringSession: session.modifiedDuringSession),
-            alarm: alarm,
-            resolvedSettings: settings
-        )
-        await apply(result, to: alarm, reason: "wake-check-ended")
-        if case .overrideActive = result.phase {
+        if runtimePhases[alarmID] == nil { runtimePhases[alarmID] = .awaitingWakeCheck }
+        await process(event: .wakeCheckConfirmed(modifiedDuringSession: alarm.changedWhileRunning), for: alarmID)
+        if case .overrideActive = runtimePhases[alarmID] {
             await restoreExhaustedOverride(for: alarmID, registrations: try? alarmManager.alarms)
         }
     }
@@ -1306,6 +1255,17 @@ final class AlarmStore: ObservableObject {
         IntentDiagnostics.log("AlarmStore disarm presentation shown alarm=\(alarm.id.uuidString)", defaults: defaults)
     }
 
+    private func clearEditedOverride(for alarmID: UUID) {
+        guard let index = alarms.firstIndex(where: { $0.id == alarmID }),
+              alarms[index].changedWhileRunning, let override = alarms[index].activeOverride else { return }
+        for id in override.bridgeAlarmIDs {
+            try? alarmManager.stop(id: id)
+            try? alarmManager.cancel(id: id)
+        }
+        alarms[index].activeOverride = nil
+        alarms[index].nextTriggerOverrideDate = nil
+    }
+
     func completeDisarmChallenge(for alarmID: UUID) async {
         let completedAlarmKitID: UUID
         if case .awaitingDisarmChallenge(let activeAlarmKitID) = runtimePhases[alarmID] {
@@ -1340,18 +1300,13 @@ final class AlarmStore: ObservableObject {
         guard let alarm = alarms.first(where: { $0.id == alarmID }) else { return }
         let settings = resolvedSettingsForAlarm(alarm)
 
-        let event = AlarmEvent.challengeCompleted(alarmKitID: completedAlarmKitID)
-        let result = AlarmStateMachine.transition(
-            current: runtimePhases[alarmID] ?? .idle,
-            event: event,
-            alarm: alarm,
-            resolvedSettings: settings
-        )
-        // End the old cycle before any effect can suspend or register the next alarm.
-        if result.phase != .awaitingWakeCheck, let session = wakeCheckSessions[alarmID] {
-            endWakeCheckSession(for: alarmID, session: session, reason: "wake-check-tasks-completed")
+        if !settings.wakeUpCheckEnabled {
+            if let session = wakeCheckSessions[alarmID] {
+                endWakeCheckSession(for: alarmID, session: session, reason: "wake-check-tasks-completed")
+            }
+            clearEditedOverride(for: alarmID)
         }
-        await apply(result, to: alarm, reason: event.diagnosticReason)
+        await process(event: .challengeCompleted(alarmKitID: completedAlarmKitID), for: alarmID)
 
         let phase = runtimePhases[alarmID]
 
@@ -1596,19 +1551,25 @@ final class AlarmStore: ObservableObject {
     /// Force-reschedule: stops and cancels before scheduling.
     /// Used when updating config on an already-active alarm.
     func forceRescheduleAlarm(_ alarm: UserAlarm) async {
-        let hasWakeCheckSession = wakeCheckSessions[alarm.id] != nil
-        guard hasWakeCheckSession || !keepsRegistrationOnSettingsChange(alarm) else { return }
-
-        let currentBridgeIDs = alarms.first(where: { $0.id == alarm.id })?.activeOverride?.bridgeAlarmIDs ?? []
-        let bridgeIDsToCancel = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
-            .union(currentBridgeIDs)
+        load()
+        guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
+        var current = alarms[index]
+        guard !current.isFullyDisabled, !current.isPaused, !isRunning(current) else { return }
+        let bridges = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
+            .union(current.activeOverride?.bridgeAlarmIDs ?? [])
+        cancelReplacedBridges(bridges)
+        if current.changedWhileRunning || !current.isRepeating {
+            current.activeOverride = nil
+            current.nextTriggerOverrideDate = nil
+        }
+        current.changedWhileRunning = false
+        if !current.isNap { current.snoozeCount = 0 }
+        if current != alarms[index] {
+            alarms[index] = current
+            saveAlarms()
+        }
+        let alarm = current
         if let override = alarm.activeOverride {
-            // Cancel all existing bridge alarms
-            for bridgeID in bridgeIDsToCancel {
-                try? alarmManager.stop(id: bridgeID)
-                try? alarmManager.cancel(id: bridgeID)
-            }
-
             let dates = BridgeDateCalculator.rebuiltBridgeDates(
                 hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,
                 override: override, nextTriggerOverrideDate: alarm.nextTriggerOverrideDate,
@@ -1628,9 +1589,7 @@ final class AlarmStore: ObservableObject {
                 saveAlarms()
             }
 
-            if !hasWakeCheckSession {
-                runtimePhases[alarm.id] = .overrideActive(bridgeAlarmIDs: Set(newBridgeIDs))
-            }
+            runtimePhases[alarm.id] = .overrideActive(bridgeAlarmIDs: Set(newBridgeIDs))
 
             for (i, bridgeID) in newBridgeIDs.enumerated() {
                 await scheduleBridgeAlarm(
@@ -1639,7 +1598,8 @@ final class AlarmStore: ObservableObject {
                     parentAlarm: updatedAlarm
                 )
             }
-        } else if !hasWakeCheckSession {
+        } else {
+            // Normal reschedule (existing path)
             try? alarmManager.stop(id: alarm.id)
             let replaced = cancelRegistration(id: alarm.id, reason: nil)
 
@@ -1766,76 +1726,28 @@ final class AlarmStore: ObservableObject {
         }
     }
 
-    private func activateSkipNext(alarmIndex index: Int) async {
-        let alarm = alarms[index]
-        let calendar = Calendar.autoupdatingCurrent
-
-        let result = BridgeDateCalculator.bridgeDates(
-            hour: alarm.hour, minute: alarm.minute,
-            repeatDays: alarm.repeatDays,
-            overrideKind: .skipNext,
-            modifiedTime: nil,
-            referenceDate: .now,
-            calendar: calendar
-        )
-
-        let bridgeIDs = (0..<SchedulingConstants.bridgeWindowSize).map { _ in UUID() }
-
-        if let existingOverride = alarms[index].activeOverride {
-            for bridgeID in existingOverride.bridgeAlarmIDs {
-                try? alarmManager.stop(id: bridgeID)
-                try? alarmManager.cancel(id: bridgeID)
-            }
-        }
-
-        alarms[index].isEnabled = false
-        alarms[index].snoozeCount = 0
-        alarms[index].activeOverride = OverrideState(
-            kind: .skipNext,
-            bridgeAlarmIDs: bridgeIDs,
-            restoreAnchorDate: result.restoreAnchorDate
-        )
-        alarms[index].nextTriggerOverrideDate = nil
-        alarms[index].updatedAt = .now
-        alarms = sortAlarms(alarms)
-        saveAlarms()
-
-        markWakeCheckSessionModified(for: alarm.id)
-
-        // Cancel canonical schedule and enter override phase via the state machine
-        await process(event: .overrideActivated(bridgeAlarmIDs: Set(bridgeIDs)), for: alarm.id)
-
-        // Schedule bridge alarms
-        guard let parentAlarm = alarms.first(where: { $0.id == alarm.id }) else { return }
-        for (i, bridgeID) in bridgeIDs.enumerated() {
-            await scheduleBridgeAlarm(
-                bridgeID: bridgeID,
-                trigger: .fixed(result.bridgeDates[i]),
-                parentAlarm: parentAlarm
-            )
-        }
-    }
-
     private func clearOverrideAndRestore(alarmIndex index: Int) async {
         let alarm = alarms[index]
         let bridgeIDs = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
-
-        // The override must be cleared from the model BEFORE processing —
-        // scheduleAlarm refuses to register an alarm with an active override.
-        alarms[index].activeOverride = nil
+        var retained = [UUID]()
+        let running = isRunning(alarm) { retained.append($0) }
+        alarms[index].changedWhileRunning = running
+        alarms[index].activeOverride?.bridgeAlarmIDs = retained
+        if retained.isEmpty { alarms[index].activeOverride = nil }
         alarms[index].nextTriggerOverrideDate = nil
         alarms[index].isEnabled = true
-        alarms[index].snoozeCount = 0
-        if wakeCheckSessions[alarm.id] == nil {
+        if !running {
+            alarms[index].snoozeCount = 0
             alarms[index].lifecycleState = .scheduled
         }
         alarms[index].updatedAt = .now
         alarms = sortAlarms(alarms)
         saveAlarms()
 
-        markWakeCheckSessionModified(for: alarm.id)
-
-        // Cancels bridges and re-registers the canonical schedule.
+        if running {
+            cancelReplacedBridges(bridgeIDs.subtracting(retained))
+            return
+        }
         await process(event: .overrideRestored(bridgeAlarmIDs: bridgeIDs), for: alarm.id)
     }
 
@@ -2018,46 +1930,8 @@ final class AlarmStore: ObservableObject {
         return nil
     }
 
-    private func isRegistrationInFlight(
-        _ alarmKitID: UUID, snoozeInFlight: Bool, now: Date, verifyDueRegistration: Bool = false
-    ) -> Bool {
-        guard let reference = alertReferenceStore.reference(alarmKitID: alarmKitID) else { return false }
-        let sinceFire = now.timeIntervalSince(reference.expectedFireDate)
-        if sinceFire >= 0 {
-            guard sinceFire < SchedulingConstants.dueBridgeGraceSeconds else { return false }
-            // A failed schedule leaves a reference. Keep a possible ring if the read fails.
-            guard verifyDueRegistration, let registrations = try? alarmManager.alarms else { return true }
-            return registrations.contains { $0.id == alarmKitID }
-        }
-        return snoozeInFlight && sinceFire > -SchedulingConstants.snoozedBridgeHorizonSeconds
-    }
-
-    private func keepsRegistrationOnSettingsChange(_ alarm: UserAlarm) -> Bool {
-        if hasDisarmInProgress(for: alarm) { return !alarm.isRepeating }
-        if case .alerting = runtimePhases[alarm.id] { return true }
-        // A nap stores its snooze date as the trigger, so rescheduling keeps that time.
-        let snoozeInFlight = alarm.snoozeCount > 0 && !alarm.isNap
-        let now = Date.now
-        let ids = alarm.activeOverride?.bridgeAlarmIDs ?? [alarm.id]
-        return ids.contains {
-            isRegistrationInFlight($0, snoozeInFlight: snoozeInFlight, now: now, verifyDueRegistration: true)
-        }
-    }
-
-    private func hasDisarmInProgress(for alarm: AlarmDefinition) -> Bool {
-        if alarm.lifecycleState == .awaitingDisarmChallenge || disarmPresentation?.id == alarm.id { return true }
-        if case .awaitingDisarmChallenge = runtimePhases[alarm.id] { return true }
-        return persistence.loadPendingDisarmAlarmIDs().contains { resolveParentAlarm(for: $0)?.alarm.id == alarm.id }
-    }
-
     private func pendingDisarmAlarmKitID(for alarm: AlarmDefinition, pendingIDs: Set<UUID>) -> UUID {
-        if let bridgeID = alarm.activeOverride?.bridgeAlarmIDs.first(where: { pendingIDs.contains($0) }) {
-            return bridgeID
-        }
-        if pendingIDs.contains(alarm.id) {
-            return alarm.id
-        }
-        return alarm.id
+        pendingIDs.first { resolveParentAlarm(for: $0)?.alarm.id == alarm.id } ?? alarm.id
     }
 
     // MARK: - State Machine
@@ -2077,17 +1951,13 @@ final class AlarmStore: ObservableObject {
             resolvedSettings: settings
         )
 
-        await apply(result, to: alarm, reason: reason ?? event.diagnosticReason)
-    }
-
-    private func apply(_ result: AlarmStateMachine.TransitionResult, to alarm: AlarmDefinition, reason: String) async {
-        runtimePhases[alarm.id] = result.phase
+        runtimePhases[alarmID] = result.phase
 
         // Effects that follow a `.persist` must see the updated alarm (e.g. a
         // reset snooze count when the re-arm configuration is built).
         var effectAlarm = alarm
         for effect in result.effects {
-            await executeSideEffect(effect, for: effectAlarm, reason: reason)
+            await executeSideEffect(effect, for: effectAlarm, reason: reason ?? event.diagnosticReason)
             if case .persist(let updated) = effect {
                 effectAlarm = updated
             }
@@ -2182,7 +2052,7 @@ final class AlarmStore: ObservableObject {
                 case .alerting:
                     runtimePhases[alarm.id] = .alerting(alarmKitID: alarm.id)
                 case .scheduled, .countdown:
-                    if alarm.snoozeCount > 0 {
+                    if alertReferenceStore.reference(alarmKitID: alarm.id)?.isPendingSnooze(at: .now) == true {
                         runtimePhases[alarm.id] = .snoozed(alarmKitID: alarm.id)
                     } else {
                         runtimePhases[alarm.id] = .scheduled(alarmKitIDs: [alarm.id])
@@ -2258,41 +2128,12 @@ final class AlarmStore: ObservableObject {
             guard let override = alarm.activeOverride else { continue }
             guard now > override.restoreAnchorDate else { continue }
 
-            // Don't restore mid-disarm-cycle. The phase cannot see a stopped
-            // bridge until pending-disarm processing runs later in this pass.
-            let pendingDisarmIDs = persistence.loadPendingDisarmAlarmIDs()
-            let hasPendingDisarm = pendingDisarmIDs.contains { pendingID in
-                resolveParentAlarm(for: pendingID)?.alarm.id == alarm.id
-            }
-            guard !hasPendingDisarm, disarmPresentation?.id != alarm.id else {
-                continue
-            }
+            guard !isRunning(alarm) else { continue }
 
-            // A bridge cycle may be in flight around its recorded fire date:
-            // recently due (rang, stop not yet landed) or, when the model
-            // shows a snooze in flight, near future (a SnoozeIntent rewrite
-            // points a fired bridge at now + snooze, up to 60 minutes out;
-            // the intent persists the parent's snoozeCount, so a zero count
-            // means any near-future reference is a sibling occurrence — it
-            // must not defer, or a failed sibling schedule could suppress the
-            // canonical restore across a real occurrence). A failed bridge
-            // retry clears its reference if it still matches that attempt.
-            let snoozeInFlight = alarm.snoozeCount > 0
-            let hasBridgeCycleInFlight = override.bridgeAlarmIDs.contains { bridgeID in
-                isRegistrationInFlight(bridgeID, snoozeInFlight: snoozeInFlight, now: now)
-            }
-            guard !hasBridgeCycleInFlight else {
-                continue
-            }
-
-            // Don't restore if a bridge alarm is mid-lifecycle
-            let phase = runtimePhases[alarm.id] ?? .idle
-            switch phase {
-            case .alerting, .snoozed, .awaitingDisarmChallenge, .awaitingWakeCheck:
-                continue  // bridge in flight, skip until lifecycle completes
-            default:
-                break
-            }
+            // Stop can arrive after AlarmKit has stopped reporting the fired bridge.
+            guard !override.bridgeAlarmIDs.contains(where: { id in
+                alertReferenceStore.reference(alarmKitID: id)?.isRecentlyDue(at: now) == true
+            }) else { continue }
 
             await restoreOverride(at: index, alarm: alarm, override: override)
         }
@@ -2321,6 +2162,7 @@ final class AlarmStore: ObservableObject {
         } else {
             alarms[index].lifecycleState = .scheduled
         }
+        alarms[index].changedWhileRunning = false
         alarms[index].snoozeCount = 0
         alarms[index].updatedAt = .now
         saveAlarms()
@@ -2364,7 +2206,7 @@ final class AlarmStore: ObservableObject {
             IntentDiagnostics.log("AlarmStore backstop swept parent=\(parentID.uuidString) id=\(backstopID.uuidString)", defaults: defaults)
         }
 
-        let activeIDs = Set(alarms.map(\.id))
+        let activeIDs = Set(alarms.map(\.id)).union(pendingDisarmIDs)
             .union(alarms.flatMap { $0.activeOverride?.bridgeAlarmIDs ?? [] })
             .union(BackstopSlotStore.allSlots(defaults: defaults).values)
         alertReferenceStore.sweep(
@@ -2374,13 +2216,6 @@ final class AlarmStore: ObservableObject {
     }
 
     // MARK: - Wake-Up Check Helpers
-
-    private func markWakeCheckSessionModified(for alarmID: UUID) {
-        guard var session = wakeCheckSessions[alarmID], !session.modifiedDuringSession else { return }
-        session.modifiedDuringSession = true
-        wakeCheckSessions[alarmID] = session
-        persistence.saveWakeCheckSessions(wakeCheckSessions)
-    }
 
     private func isCurrentWakeCheckSession(alarmID: UUID, cycle: Int) -> Bool {
         wakeCheckSessions[alarmID]?.cycle == cycle
@@ -2417,8 +2252,16 @@ final class AlarmStore: ObservableObject {
     private func loadWakeCheckSessionsFromPersistence() {
         wakeCheckSessions = persistence.loadWakeCheckSessions()
 
-        // Clean up expired sessions (deadline passed and alarm no longer exists or is not in wake-check state)
+        // Move edits saved by earlier versions to the alarm before the next cycle.
         var cleaned = false
+        for (id, session) in wakeCheckSessions where session.modifiedDuringSession {
+            guard let index = alarms.firstIndex(where: { $0.id == id }) else { continue }
+            alarms[index].changedWhileRunning = true
+            wakeCheckSessions[id]?.modifiedDuringSession = false
+            cleaned = true
+        }
+        if cleaned { saveAlarms() }
+
         for (alarmID, session) in wakeCheckSessions {
             let alarmExists = alarms.contains { $0.id == alarmID }
             if !alarmExists {

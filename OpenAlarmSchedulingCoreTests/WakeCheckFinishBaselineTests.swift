@@ -18,7 +18,7 @@ final class WakeCheckFinishBaselineTests: WakeCheckFinishTestCase {
             let disabled = try XCTUnwrap(store.alarms.first)
             XCTAssertFalse(disabled.isEnabled)
             try await store.setAlarmEnabled(disabled, enabled: true)
-            XCTAssertEqual(store.wakeCheckSessions[alarm.id]?.modifiedDuringSession, true)
+            XCTAssertEqual(store.hasPendingEdit(alarm.id), true)
             guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Missing backup") }
         case .edit:
             if kind == .nap {
@@ -36,9 +36,13 @@ final class WakeCheckFinishBaselineTests: WakeCheckFinishTestCase {
             }
             await store.disableWakeUpCheckFeatureGlobally()
             await store.settingsRescheduleTask?.value
+            XCTAssertNotNil(store.wakeCheckSessions[alarm.id])
             if deadline { await store.completeDisarmChallenge(for: alarm.id) }
+            else { await store.confirmWakeUpCheck(for: alarm.id) }
         } else {
-            if deadline { try await startCheck(store, alarm.id, cycle: 2) }
+            if deadline {
+                try await startCheck(store, alarm.id, cycle: 2, edited: change == .edit && kind != .nap)
+            }
             await store.confirmWakeUpCheck(for: alarm.id)
         }
         assertOutcome(outcome, store, alarm.id)
@@ -101,7 +105,7 @@ final class WakeCheckFinishBaselineTests: WakeCheckFinishTestCase {
     }
 
     func testDeadlineDisposableEdit() async throws {
-        try await check(.disposable, .edit, .deleted, deadline: true)
+        try await check(.disposable, .edit, .rearmed, deadline: true)
     }
 
     func testDeadlineKeptNone() async throws {
@@ -113,7 +117,7 @@ final class WakeCheckFinishBaselineTests: WakeCheckFinishTestCase {
     }
 
     func testDeadlineKeptEdit() async throws {
-        try await check(.kept, .edit, .off, deadline: true)
+        try await check(.kept, .edit, .rearmed, deadline: true)
     }
 
     func testDeadlineRepeatingNone() async throws {

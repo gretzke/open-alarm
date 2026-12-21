@@ -92,7 +92,8 @@ struct SnoozeIntent: LiveActivityIntent {
             AlertReference(
                 expectedFireDate: snoozeDate,
                 ringtoneID: ringtoneID,
-                parentAlarmID: alarm.id
+                parentAlarmID: alarm.id,
+                isSnooze: true
             ),
             alarmKitID: id
         )

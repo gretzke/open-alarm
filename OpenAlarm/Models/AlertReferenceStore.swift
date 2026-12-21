@@ -6,6 +6,15 @@ struct AlertReference: Codable, Equatable, Sendable {
     /// The model alarm that owns this AlarmKit registration. Optional solely so
     /// pre-registry entries continue to decode without a migration.
     let parentAlarmID: UUID?
+    var isSnooze: Bool? = nil
+
+    func isPendingSnooze(at now: Date) -> Bool {
+        isSnooze == true && expectedFireDate > now
+    }
+
+    func isRecentlyDue(at now: Date) -> Bool {
+        (0..<SchedulingConstants.dueBridgeGraceSeconds).contains(now.timeIntervalSince(expectedFireDate))
+    }
 }
 
 /// Each reference lives under its own defaults key. The app and the Live Activity

@@ -136,7 +136,9 @@ final class AlertReferenceStoreTests: XCTestCase {
         defaults.set(try JSONEncoder().encode(legacy), forKey: key)
         let store = AlertReferenceStore(defaults: defaults)
 
-        XCTAssertNil(store.reference(alarmKitID: legacyID)?.parentAlarmID)
+        let reference = try XCTUnwrap(store.reference(alarmKitID: legacyID))
+        XCTAssertNil(reference.parentAlarmID)
+        XCTAssertFalse(reference.isPendingSnooze(at: now.addingTimeInterval(-120)))
         store.sweep(keeping: [], existingParentAlarmIDs: [UUID()], now: now)
 
         XCTAssertNil(store.reference(alarmKitID: legacyID))

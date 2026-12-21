@@ -70,6 +70,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
     // MARK: - Runtime state (persisted)
     var isEnabled: Bool
     var snoozeCount: Int
+    var changedWhileRunning = false
     var lifecycleState: AlarmLifecycleState
     var nextTriggerOverrideDate: Date?
     var activeOverride: OverrideState?
@@ -369,7 +370,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
         case isEnabled
         case activeOverride
         case skipNextUntilDate  // legacy, read-only for migration
-        case snoozeCount
+        case snoozeCount, changedWhileRunning
         case lifecycleState
         case createdAt
         case updatedAt
@@ -450,6 +451,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
             }
         }
 
+        changedWhileRunning = try container.decodeIfPresent(Bool.self, forKey: .changedWhileRunning) ?? false
         snoozeCount = try container.decodeIfPresent(Int.self, forKey: .snoozeCount) ?? 0
 
         lifecycleState = try container.decodeIfPresent(AlarmLifecycleState.self, forKey: .lifecycleState) ?? .scheduled
@@ -475,6 +477,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
         try container.encodeIfPresent(nextTriggerOverrideDate, forKey: .nextTriggerOverrideDate)
         try container.encode(isEnabled, forKey: .isEnabled)
         try container.encodeIfPresent(activeOverride, forKey: .activeOverride)
+        try container.encode(changedWhileRunning, forKey: .changedWhileRunning)
         try container.encode(snoozeCount, forKey: .snoozeCount)
         try container.encode(lifecycleState, forKey: .lifecycleState)
         try container.encode(createdAt, forKey: .createdAt)

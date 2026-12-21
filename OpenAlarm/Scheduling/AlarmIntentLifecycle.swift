@@ -66,34 +66,24 @@ enum AlarmIntentLifecycle {
         )
 
         IntentDiagnostics.log("StopIntent backstop schedule attempt id=\(newID.uuidString) parent=\(alarm.id.uuidString)")
-        do {
-            // Keyed by the PARENT id: the backstop's StopIntent carries the parent
-            // UUID, so that's the pending-disarm id the reference lookup uses.
-            AlertReferenceStore(defaults: defaults).record(
-                AlertReference(
-                    expectedFireDate: fireDate,
-                    ringtoneID: ringtoneID,
-                    // This overwrites the parent-keyed registration by design; the
-                    // parent mapping remains identical while alertStartedAt updates.
-                    parentAlarmID: alarm.id
-                ),
+        let references = AlertReferenceStore(defaults: defaults)
+        func recordBackstop() {
+            // A delayed Stop must not hide a newer snooze sharing the parent ID.
+            guard references.reference(alarmKitID: alarm.id)?.isPendingSnooze(at: .now) != true else { return }
+            references.record(
+                AlertReference(expectedFireDate: fireDate, ringtoneID: ringtoneID, parentAlarmID: alarm.id),
                 alarmKitID: alarm.id
             )
+        }
+        do {
+            recordBackstop()
             try await alarmManager.schedule(id: newID, configuration: config)
         } catch {
             IntentDiagnostics.log("StopIntent backstop schedule retry id=\(newID.uuidString) parent=\(alarm.id.uuidString) error=\((error as NSError).domain):\((error as NSError).code)")
             try? alarmManager.stop(id: newID)
             try? alarmManager.cancel(id: newID)
             do {
-                AlertReferenceStore(defaults: defaults).record(
-                    AlertReference(
-                        expectedFireDate: fireDate,
-                        ringtoneID: ringtoneID,
-                        // Preserve the same parent mapping on the retry overwrite.
-                        parentAlarmID: alarm.id
-                    ),
-                    alarmKitID: alarm.id
-                )
+                recordBackstop()
                 try await alarmManager.schedule(id: newID, configuration: config)
             } catch {
                 IntentDiagnostics.log("StopIntent backstop schedule failed id=\(newID.uuidString) parent=\(alarm.id.uuidString) error=\((error as NSError).domain):\((error as NSError).code)")
@@ -294,9 +284,10 @@ extension AlarmIntentLifecycle {
 
     static func restoreDecision(
         alarm: AlarmDefinition?, intentID: UUID, pending: Set<UUID>, session: WakeCheckSession?,
-        bridgeDates: [UUID: Date], registrations: [ScheduledAlarm]?, now: Date, retry: Bool = false
+        bridgeDates: [UUID: Date], registrations: [ScheduledAlarm]?, now: Date, retry: Bool = false,
+        pendingSnooze: Bool = false
     ) -> RestoreDecision {
-        guard let alarm, pending.contains(intentID) || pending.contains(alarm.id),
+        guard let alarm, !pendingSnooze, pending.contains(intentID) || pending.contains(alarm.id),
               !alarm.isNap, alarm.isRepeating, alarm.isEnabled || alarm.isSkippingNext else { return .leave }
         if let session, session.deadlineAt > now { return .leave }
 
@@ -330,14 +321,19 @@ extension AlarmIntentLifecycle {
             guard let index = alarms.firstIndex(where: { $0.id == parentID }) else { return }
             var alarm = alarms[index]
             let pending = persistence.loadPendingDisarmAlarmIDs()
+            let now = Date.now
+            let ids = [parentID] + (alarm.activeOverride?.bridgeAlarmIDs ?? [])
             var bridgeDates: [UUID: Date] = [:]
-            for id in alarm.activeOverride?.bridgeAlarmIDs ?? [] {
-                bridgeDates[id] = references.reference(alarmKitID: id)?.expectedFireDate
+            var pendingSnooze = false
+            for id in ids {
+                let reference = references.reference(alarmKitID: id)
+                if reference?.isPendingSnooze(at: now) == true { pendingSnooze = true }
+                bridgeDates[id] = reference?.expectedFireDate
             }
             let decision = restoreDecision(
                 alarm: alarm, intentID: intentID, pending: pending,
                 session: persistence.loadWakeCheckSessions()[parentID], bridgeDates: bridgeDates,
-                registrations: registrations, now: .now, retry: attempt > 0
+                registrations: registrations, now: now, retry: attempt > 0, pendingSnooze: pendingSnooze
             )
             guard decision != .leave else { return }
             alarm.snoozeCount = 0
