@@ -657,7 +657,10 @@ final class AlarmStore: ObservableObject {
             await process(event: .overrideActivated(bridgeAlarmIDs: Set(bridgeIDs)), for: alarm.id)
         } else if let parent = try? alarmManager.alarms.first(where: { $0.id == alarm.id }),
                   parent.state == .scheduled, parent.schedule?.isRecurring == true,
-                  !AlarmRunningState.isFiring(parent, pending: persistence.loadPendingDisarmAlarmIDs(), now: environment.now()) {
+                  !AlarmRunningState.isFiring(
+                    parent, reference: alertReferenceStore.reference(alarmKitID: parent.id),
+                    pending: persistence.loadPendingDisarmAlarmIDs(), now: environment.now()
+                  ) {
             // Stop can leave a weekly registration for the next ring while tasks are open.
             try? alarmManager.stop(id: alarm.id)
             cancelRegistration(id: alarm.id, reason: "override-after-stop")

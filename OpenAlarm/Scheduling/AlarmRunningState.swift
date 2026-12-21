@@ -20,7 +20,7 @@ struct AlarmRunningState {
             let reference = references[id]
             let entry = registrations?.first { $0.id == id }
             let alerting = entry?.state == .alerting || (alarm.isRepeating && (id == alarm.id || bridges.contains(id))
-                && entry.map { Self.isFiring($0, pending: pendingIDs, now: now, calendar: calendar) } == true)
+                && entry.map { Self.isFiring($0, reference: reference, pending: pendingIDs, now: now, calendar: calendar) } == true)
             let due = registrations == nil && reference?.isRecentlyDue(at: now) == true
             let legacy = awaitingMigration && !alarm.isNap && alarm.snoozeCount > 0
                 && reference.map { $0.expectedFireDate > now && $0.expectedFireDate.timeIntervalSince(now) <= 3600 } == true
@@ -37,9 +37,10 @@ struct AlarmRunningState {
     }
 
     static func isFiring(
-        _ entry: ScheduledAlarm, pending: Set<UUID>, now: Date, calendar: Calendar = .autoupdatingCurrent
+        _ entry: ScheduledAlarm, reference: AlertReference?, pending: Set<UUID>, now: Date,
+        calendar: Calendar = .autoupdatingCurrent
     ) -> Bool {
-        guard entry.state == .scheduled, !pending.contains(entry.id),
+        guard entry.state == .scheduled, !pending.contains(entry.id), (reference?.expectedFireDate ?? .distantPast) <= now,
               let date = occurrence(entry, through: now, calendar: calendar) else { return false }
         return (0...5).contains(now.timeIntervalSince(date))
     }

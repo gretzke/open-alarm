@@ -68,6 +68,31 @@ final class FireInstantTests: ActiveOccurrenceTestCase {
         }
     }
 
+    func testSkipJustAfterCompletion() async throws {
+        let o = try await scheduled(.repeating, seconds: 4)
+        try await ring(o)
+        try await performStopIntent(o.id)
+        await o.store.handleAppOpened()
+        await o.store.completeDisarmChallenge(for: o.id)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: true)
+        XCTAssertNil(manager.requests[o.id])
+        guardTime = nil
+        await o.store.handleAppOpened()
+        XCTAssertEqual(manager.requests.count, 5)
+    }
+
+    func testRowRightAfterCreationInTheCurrentMinute() async throws {
+        let o = try await scheduled(.repeating, seconds: 2)
+        let now = try XCTUnwrap(guardTime)
+        let next = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: now.addingTimeInterval(-2)))
+        references.record(AlertReference(expectedFireDate: next, ringtoneID: initialSettings.ringtoneID,
+                                         parentAlarmID: o.id), alarmKitID: o.id)
+        XCTAssertFalse(o.store.isRunning(o.alarm))
+        let snapshot = try persistence.widgetSnapshot(registrations: manager.alarms, now: now)
+        XCTAssertEqual(snapshot.rows.first?.state, .on)
+        XCTAssertEqual(snapshot.rows.first?.nextOccurrence, next)
+    }
+
     func testDeferredChangeRecoveredOnOpen() async throws {
         let o = try await scheduled(.repeating)
         try await changeSettings(o)
