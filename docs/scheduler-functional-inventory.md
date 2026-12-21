@@ -105,7 +105,7 @@ If the model, settings or session change during a successful Stop write, the app
 - R-7.6. A notification tap with less than 60 seconds remaining extends the deadline once to 60 seconds from now. The app reschedules the backup and persists the grace flag.
 - R-7.7. Confirmation ends the session and removes the notification, backup and confirmation UI. Pending tasks still require completion. The store preserves a restored weekly registration or armed one-time edit during those tasks. Otherwise it applies R-4.3 without starting a new check.
 - R-7.8. The global switch disables checks in global, nap and custom settings. An open check continues until confirmation or completion of the next tasks with checks disabled.
-- R-7.9. Edits and overrides follow Rule 1. Deletion ends the session. A late initial backup write follows R-3.3. After an initial or grace write, the store cancels a separate backup if the saved session no longer owns it. The store retries cancellation of a separate backup once. If removal remains unconfirmed and the parent’s backstop slot is empty, the store saves the ID there for the next sweep or deletion. During a check the list shows an armed one-time edit as on at its new time, including for delete-after-use alarms. The row stays locked. If an editor that was already open converts the armed time to weekly days, the check ends before the new weekly schedule takes effect.
+- R-7.9. Edits and overrides follow Rule 1. Deletion ends the session. An initial or grace backup write that outlives its check follows R-3.3. A changed grace deadline also triggers that check. After an initial or grace write, the store cancels a separate backup if the saved session no longer owns it. The store retries cancellation of a separate backup once. If removal remains unconfirmed and the parent’s backstop slot is empty, the store saves the ID there for the next sweep or deletion. During a check the list shows an armed one-time edit as on at its new time, including for delete-after-use alarms. The row stays locked. If an editor that was already open converts the armed time to weekly days, the check ends before the new weekly schedule takes effect.
 - R-7.10. A launch prompt can request notification permission when an alarm requires it.
 - R-7.11. Loading removes sessions for deleted alarms. After the 15 minute delivery window, opening ends a leftover session even if checks remain enabled. The store requires a successful read and preserves running alarms and pending tasks. An old tap cannot show the expired check.
 
@@ -193,6 +193,5 @@ Accepted requests use the store’s enable path. Skip requires repeat days and n
 
 ## Known limitations
 
-- Item 4. A grace-period write that finishes after confirmation can leave an extra backup or replace a weekly alarm.
 - D-3. The alarm write lock covers the app process. It cannot coordinate separate processes.
 - D-9. There is no fallback recovery notification.

@@ -1319,12 +1319,15 @@ final class AlarmStore: ObservableObject {
                         ringtoneID: ringtoneID,
                         parentAlarmID: alarm.id
                     )
-                    try? await scheduleParent(
+                    let written: Void? = try? await scheduleParent(
                         id: session.backupID, configuration: config, reason: "wake-check-grace", at: newDeadline.ISO8601Format()
                     )
-                    if let backup = session.separateBackupID,
-                       persistence.loadWakeCheckSessions()[alarmID]?.separateBackupID != backup {
-                        cancelSeparateBackup(backup, for: alarmID)
+                    if let backup = session.separateBackupID {
+                        if persistence.loadWakeCheckSessions()[alarmID]?.separateBackupID != backup {
+                            cancelSeparateBackup(backup, for: alarmID)
+                        }
+                    } else if wakeCheckSessions[alarmID] != session {
+                        await reconcileLateWrite(alarmID: alarmID, reason: "late-grace", writeFailed: written == nil)
                     }
                 }
 

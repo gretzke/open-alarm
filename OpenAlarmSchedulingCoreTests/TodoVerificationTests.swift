@@ -119,15 +119,12 @@ final class TodoVerificationTests: ActiveOccurrenceTestCase {
         else { XCTAssertTrue(manager.requests.isEmpty) }
         manager.releaseSchedule()
         let deadline = await grace.value
+        XCTAssertGreaterThan(try XCTUnwrap(deadline), .now)
+        if kind == .repeating { checkPrimary(o.alarm, "After release") }
+        else { XCTAssertTrue(manager.requests.isEmpty, "Grace backup survived confirmation") }
         await o.store.handleAppOpened()
-        if case .wakeCheckBackup(_, let date, _, _) = manager.requests[o.id] {
-            XCTAssertEqual(date, deadline)
-            XCTAssertGreaterThan(date, .now)
-        }
-        XCTExpectFailure("Item 4. A late grace backup survives confirmation.") {
-            if kind == .repeating { checkPrimary(o.alarm, "After release") }
-            else { XCTAssertTrue(manager.requests.isEmpty, "Grace backup survived confirmation") }
-        }
+        if kind == .repeating { checkPrimary(o.alarm, "After reopen") }
+        else { XCTAssertTrue(manager.requests.isEmpty) }
     }
 
     func testGraceKept() async throws { try await graceRace(.kept) }
