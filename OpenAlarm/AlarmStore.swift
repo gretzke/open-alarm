@@ -315,7 +315,32 @@ final class AlarmStore: ObservableObject {
         processPendingWakeCheckConfirmations()
         showWakeCheckConfirmationIfNeeded()
         await processPendingDisarmChallenges()
+        await recoverFinishedWakeChecks()
         syncNapLiveActivity()
+    }
+
+    private func recoverFinishedWakeChecks() async {
+        for alarmID in wakeCheckSessions.keys {
+            guard let session = wakeCheckSessions[alarmID],
+                  Date.now.timeIntervalSince(session.deadlineAt) > SchedulingConstants.dueBridgeGraceSeconds,
+                  let alarm = alarms.first(where: { $0.id == alarmID }),
+                  !resolvedSettingsForAlarm(alarm).wakeUpCheckEnabled,
+                  !hasDisarmInProgress(for: alarm),
+                  !keepsRegistrationOnSettingsChange(alarm),
+                  let registrations = try? alarmManager.alarms else { continue }
+
+            // A persisted check takes precedence over AlarmKit in rebuildRuntimePhases.
+            // The backup uses the parent ID even while an override owns the bridges.
+            let inProgress = registrations.contains { registration in
+                if registration.id == alarmID && alarm.snoozeCount > 0 { return true }
+                guard registration.state == .alerting || registration.state == .paused else { return false }
+                return resolveParentAlarm(for: registration.id)?.alarm.id == alarmID
+            }
+            guard !inProgress else { continue }
+
+            runtimePhases[alarmID] = .awaitingWakeCheck
+            await confirmWakeUpCheck(for: alarmID)
+        }
     }
 
     func handleOpenURL(_ url: URL) async {

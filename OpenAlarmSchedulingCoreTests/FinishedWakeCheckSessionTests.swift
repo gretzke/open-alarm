@@ -212,3 +212,192 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         guard case .wakeCheckBackup = manager.requests[o.id] else { return XCTFail("Missing backup") }
     }
 }
+
+extension FinishedWakeCheckSessionTests {
+    private func setDeadline(_ id: UUID, remaining: TimeInterval = -1200) throws {
+        var session = try XCTUnwrap(persistence.loadWakeCheckSessions()[id])
+        session.deadlineAt = Date.now.addingTimeInterval(remaining)
+        session.checkAt = session.deadlineAt.addingTimeInterval(-60)
+        persistence.saveWakeCheckSessions([id: session])
+    }
+
+    private func openWithFinishedCheck(_ o: Occurrence) async throws -> AlarmStore {
+        try setDeadline(o.id)
+        let store = launchStore()
+        XCTAssertNotNil(store.wakeCheckSessions[o.id])
+        await store.handleAppOpened()
+        XCTAssertNil(store.wakeCheckSessions[o.id])
+        XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
+        return store
+    }
+
+    private func checkNextEdit(_ store: AlarmStore) async throws {
+        let next = try await editTime(store, hours: 3)
+        checkPrimary(next, "Edit after recovery")
+    }
+
+    private func installOldPrimary(_ o: Occurrence) async throws {
+        let request = AlarmSchedulingRequest.makeConfiguration(
+            for: o.alarm, schedule: .runtimeSchedule(for: o.alarm),
+            defaultSharedSettings: o.store.defaultSharedSettings
+        )
+        try await manager.schedule(id: o.id, configuration: request)
+    }
+
+    func testRecoverEditedRepeatingAlarm() async throws {
+        let o = try await checkWithDefaultsOff(.repeating)
+        try await installOldPrimary(o)
+        let edited = try await editTime(o.store, hours: 2)
+        checkPrimary(o.alarm, "Before recovery")
+        let store = try await openWithFinishedCheck(o)
+        checkPrimary(edited, "Recovered")
+        try await checkNextEdit(store)
+    }
+
+    func testRecoverDisabledRepeatingAlarm() async throws {
+        let o = try await checkWithDefaultsOff(.repeating)
+        try await installOldPrimary(o)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: false)
+        checkPrimary(o.alarm, "Before recovery")
+        let store = try await openWithFinishedCheck(o)
+        XCTAssertEqual(store.alarms.first?.isEnabled, false)
+        XCTAssertTrue(manager.requests.isEmpty)
+        try await checkNextEdit(store)
+    }
+
+    func testRecoverReenabledRepeatingAlarmWithoutRegistration() async throws {
+        let o = try await checkWithDefaultsOff(.repeating)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: false)
+        try manager.cancel(id: o.id)
+        try await o.store.setAlarmEnabled(XCTUnwrap(o.store.alarms.first), enabled: true)
+        var saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+        saved.lifecycleState = .scheduled
+        persistence.saveUserAlarms([saved])
+        XCTAssertTrue(manager.requests.isEmpty)
+        let store = try await openWithFinishedCheck(o)
+        checkPrimary(saved, "Recovered")
+        try await checkNextEdit(store)
+    }
+
+    func testRecoverCompletedOneTimeAlarm() async throws {
+        let o = try await checkWithDefaultsOff(.kept)
+        try manager.cancel(id: o.id)
+        var saved = o.alarm
+        saved.isEnabled = false
+        saved.lifecycleState = .completed
+        persistence.saveUserAlarms([saved])
+        let store = try await openWithFinishedCheck(o)
+        XCTAssertEqual(store.alarms.first?.isEnabled, false)
+        XCTAssertEqual(store.regularAlarmPresentations.first?.isInteractive, true)
+        XCTAssertTrue(manager.requests.isEmpty)
+        try await checkNextEdit(store)
+    }
+
+    func testRecoverReenabledOneTimeAlarmWithNewTime() async throws {
+        let o = try await checkWithDefaultsOff(.kept)
+        try manager.cancel(id: o.id)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        let edited = try await editTime(o.store, hours: 2)
+        XCTAssertTrue(manager.requests.isEmpty)
+        let store = try await openWithFinishedCheck(o)
+        checkPrimary(edited, "Recovered")
+        try await checkNextEdit(store)
+    }
+
+    func testRecoverModifyNextKeepsBridges() async throws {
+        let o = try await checkWithDefaultsOff(.repeating)
+        let bridges = try await modifyNext(o)
+        let calls = manager.calls.count
+        let store = try await openWithFinishedCheck(o)
+        XCTAssertEqual(Set(manager.requests.keys), bridges)
+        XCTAssertEqual(store.runtimePhases[o.id], .overrideActive(bridgeAlarmIDs: bridges))
+        XCTAssertEqual(Array(manager.calls.dropFirst(calls)), [.stop(o.id), .cancel(o.id)])
+        try await checkNextEdit(store)
+    }
+
+    private func storedBackup(remaining: TimeInterval = -1200) async throws -> Occurrence {
+        let o = try await checkWithDefaultsOff(.repeating)
+        try setDeadline(o.id, remaining: remaining)
+        let deadline = try XCTUnwrap(persistence.loadWakeCheckSessions()[o.id]?.deadlineAt)
+        references.record(
+            AlertReference(expectedFireDate: deadline, ringtoneID: initialSettings.ringtoneID, parentAlarmID: o.id),
+            alarmKitID: o.id
+        )
+        try await manager.schedule(id: o.id, configuration: .wakeCheckBackup(
+            o.alarm, deadlineAt: deadline, initialSettings, ringtoneID: initialSettings.ringtoneID
+        ))
+        return o
+    }
+
+    private func assertOpenKeepsCheck(_ o: Occurrence) async throws {
+        let session = try XCTUnwrap(persistence.loadWakeCheckSessions()[o.id])
+        let calls = manager.calls
+        let registrations = Set(manager.requests.keys)
+        XCTAssertFalse(registrations.isEmpty)
+        let store = launchStore()
+        await store.handleAppOpened()
+        XCTAssertEqual(store.wakeCheckSessions[o.id], session)
+        XCTAssertEqual(persistence.loadWakeCheckSessions()[o.id], session)
+        XCTAssertEqual(Set(manager.requests.keys), registrations)
+        XCTAssertEqual(manager.calls, calls)
+    }
+
+    func testPreserveCheckEnabledByCustomSettings() async throws {
+        let o = try await storedBackup()
+        var alarm = try XCTUnwrap(persistence.loadUserAlarms().first)
+        alarm.settingsMode = .custom(initialSettings)
+        persistence.saveUserAlarms([alarm])
+        try await assertOpenKeepsCheck(o)
+    }
+
+    func testPreserveFutureDeadline() async throws {
+        try await assertOpenKeepsCheck(storedBackup(remaining: 300))
+    }
+
+    func testPreserveDeadlineFiveMinutesAgo() async throws {
+        let o = try await storedBackup(remaining: -300)
+        references.clear(alarmKitID: o.id)
+        try await assertOpenKeepsCheck(o)
+    }
+
+    func testPreserveAlertingBackup() async throws {
+        let o = try await storedBackup()
+        manager.alerting.insert(o.id)
+        try await assertOpenKeepsCheck(o)
+    }
+
+    func testPreserveBackupSnoozedForAnHour() async throws {
+        let o = try await storedBackup()
+        var settings = o.store.defaultSharedSettings
+        settings.snoozeDurationMinutes = 60
+        o.store.updateDefaultSharedSettings(settings)
+        await o.store.settingsRescheduleTask?.value
+        try await ring(o, observed: false)
+        let date = try await snooze(o, observed: false)
+        XCTAssertEqual(date.timeIntervalSinceNow, 3600, accuracy: 5)
+        try await assertOpenKeepsCheck(o)
+    }
+
+    func testPreserveOpenTasks() async throws {
+        let o = try await storedBackup()
+        try await ring(o, observed: false)
+        try await stopForTasks(o)
+        references.clear(alarmKitID: o.id)
+        try await assertOpenKeepsCheck(o)
+    }
+
+    func testPreservePendingBridgeTasks() async throws {
+        let o = try await checkWithDefaultsOff(.repeating)
+        let bridges = try await modifyNext(o)
+        try setDeadline(o.id)
+        visible = false
+        persistence.savePendingDisarmAlarmIDs([try XCTUnwrap(bridges.first)])
+        try await assertOpenKeepsCheck(o)
+    }
+
+    func testPreserveBackupOnReadFailure() async throws {
+        let o = try await storedBackup()
+        manager.failRead = true
+        try await assertOpenKeepsCheck(o)
+    }
+}
