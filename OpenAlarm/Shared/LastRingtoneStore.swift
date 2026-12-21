@@ -42,3 +42,19 @@ enum LastRingtoneStore {
         defaults.dictionary(forKey: key) as? [String: String] ?? [:]
     }
 }
+
+@MainActor
+enum LastRingStore {
+    static func date(for id: UUID, defaults: UserDefaults) -> Date? {
+        defaults.object(forKey: OpenAlarmSharedDefaults.Key.lastRingPrefix + id.uuidString) as? Date
+    }
+
+    static func record(_ fire: Date, for id: UUID, defaults: UserDefaults) {
+        guard fire > (date(for: id, defaults: defaults) ?? .distantPast) else { return }
+        defaults.set(fire, forKey: OpenAlarmSharedDefaults.Key.lastRingPrefix + id.uuidString)
+    }
+
+    static func clear(for id: UUID, defaults: UserDefaults) {
+        defaults.removeObject(forKey: OpenAlarmSharedDefaults.Key.lastRingPrefix + id.uuidString)
+    }
+}

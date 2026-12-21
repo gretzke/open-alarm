@@ -34,6 +34,22 @@ final class BridgeDateCalculatorTests: XCTestCase {
         return calendar.date(from: comps)!
     }
 
+    func testLatestRegisteredOccurrenceAcrossMidnightTravelAndClockChanges() throws {
+        let monday = date(year: 2026, month: 3, day: 16, hour: 0, minute: 1)
+        func latest(_ hour: Int, _ minute: Int, _ day: AlarmWeekday, _ now: Date, _ zone: Calendar) -> Date? {
+            BridgeDateCalculator.latestOccurrence(hour: hour, minute: minute, repeatDays: [day], at: now, calendar: zone)
+        }
+        XCTAssertEqual(latest(23, 59, .sunday, monday, calendar), monday.addingTimeInterval(-120))
+        XCTAssertEqual(latest(0, 2, .monday, monday, calendar), date(year: 2026, month: 3, day: 9, hour: 0, minute: 2))
+        var utc = calendar
+        utc.timeZone = .gmt
+        XCTAssertEqual(latest(4, 0, .monday, monday, utc), monday.addingTimeInterval(-60))
+        let spring = date(year: 2026, month: 3, day: 8, hour: 3, minute: 0)
+        XCTAssertEqual(latest(2, 30, .sunday, spring, calendar), spring)
+        let fall = date(year: 2026, month: 11, day: 1, hour: 2, minute: 0)
+        XCTAssertEqual(latest(1, 30, .sunday, fall, calendar), fall.addingTimeInterval(-5400))
+    }
+
     // MARK: - Test 1: Skip-next with Mon/Wed/Fri alarm
 
     func testSkipNextMonWedFri() {

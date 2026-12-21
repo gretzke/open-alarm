@@ -61,7 +61,7 @@ extension StopWithoutAppTests {
         let store = await openChallenge(o.id)
         let before = manager.registrationRevision
         var draft = AlarmDraft(alarm: o.alarm)
-        draft.time = .now.addingTimeInterval(7200)
+        draft.time = weeklyEditTime()
         try await store.updateAlarm(o.alarm, with: draft)
         XCTAssertEqual(manager.registrationRevision, before)
         try await expectWidgetRead { await store.completeDisarmChallenge(for: o.id) }

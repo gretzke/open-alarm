@@ -222,7 +222,7 @@ extension StopWithoutAppTests {
             await store.settingsRescheduleTask?.value
         case .edit:
             var draft = AlarmDraft(alarm: alarm)
-            draft.time = .now.addingTimeInterval(7200)
+            draft.time = weeklyEditTime()
             try await store.updateAlarm(alarm, with: draft)
         case .off, .skip:
             try await store.setAlarmEnabled(alarm, enabled: false, skipNext: action == .skip)
@@ -489,7 +489,7 @@ extension StopWithoutAppTests {
             assertWeekly(o.alarm, "Stop", backstop: slot)
             let before = manager.calls
             var draft = AlarmDraft(alarm: o.alarm)
-            draft.time = .now.addingTimeInterval(7200)
+            draft.time = change == .edit ? weeklyEditTime() : .now.addingTimeInterval(7200)
             switch change {
             case .settings:
                 try await changeSettings(Occurrence(kind: .repeating, alarm: o.alarm, store: store))

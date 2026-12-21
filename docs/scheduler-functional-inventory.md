@@ -14,7 +14,7 @@ Changes save immediately. They leave the current ring, snooze, tasks and check i
 | Any running state | Switch off | The current ring or snooze stops. Future rings stop. An active check keeps its backup. | The same rule applies. |
 | Tasks or check open | Switch on again | Completion arms the regular schedule. | Completion arms one ring. |
 | Any running state | Delete | The alarm, bridges from both the captured row and the current alarm, check and backstop are removed. | The same rule applies. |
-| App stays closed after Stop | Edit before Stop | The saved weekly time rings, even if a bridge rang early. | The edited time rings once. A time already past at Stop means the next matching time. |
+| App stays closed after Stop | Edit before Stop | Rule 2 applies, including after an early bridge. | The edited time rings once. A time already past at Stop means the next matching time. |
 | App stays closed after Stop | Settings before Stop | The weekly ring and future bridges use the changed settings. | Settings alone create no ring. |
 | App stays closed after Stop | Skip next | The first regular date is skipped. Only the later bridges ring. | Requires repeat days. |
 | App stays closed after Stop | Next time only | The modified bridge rings first. No weekly registration competes with it. | Requires repeat days. |
@@ -22,6 +22,14 @@ Changes save immediately. They leave the current ring, snooze, tasks and check i
 Pending tasks can still trigger the backstop. Changes made after Stop can leave the old weekly registration in place until another Stop or completion. A live snooze or check backup keeps its slot.
 
 `AlarmStore.isRunning` checks the parent ID and its bridges. A future reference marked as a snooze or an alerting registration counts. The store retries a failed read once. If both reads fail, an uncleared reference due less than 15 minutes ago also counts. A failed phase rebuild clears the old alerting phase. Until the first successful read, a non-nap alarm with a positive snooze count and a reference up to one hour ahead retains its registration. A stored, pending or visible challenge or an open check counts independently. Only the matching bridge stays when an edit replaces the others. Recovery of an old check requires a successful read and ignores the session it evaluates.
+
+## Rule 2. Time change of a repeating alarm
+
+If today is a repeat day and the alarm has not rung, a new time still ahead rings today. If the alarm already rang today, it rings on the next repeat day. A time already past also waits for the next repeat day. During a run, Rule 1 protects the current ring, snooze, tasks or check. The new time applies to future rings.
+
+Stop, Snooze and an observed ring record the latest real occurrence per repeating alarm. A weekly ring uses the registered local time and weekdays. A bridge uses its original reference. Snoozes, backups, skipped days, missing evidence and a phone that stayed off do not count as rings. A one-time alarm converted to repeating starts without a recorded ring. Deletion clears the date. It stays out of iCloud.
+
+To leave out today, the alarm stays on with a skip override anchored at today's new time. Five bridges start on the next repeat day. Opening after the anchor or stopping the last bridge restores the weekly registration. As with skip next, five unanswered rings with the app closed exhaust the window.
 
 ## 1. Alarm model
 
@@ -81,7 +89,7 @@ If the model, settings or session change during a successful Stop write, the app
 - R-6.1. Both actions require repeat days. A former bridge can remain attached while a converted one-time alarm finishes. Replacement drops that mapping before calculating a schedule.
 - R-6.2. Skip uses occurrences two through six. The alarm appears off until the skipped date, which is the restore anchor. A modified occurrence uses the requested time on the first regular day or a later day if that time has passed. The anchor is the later of the original and modified times. The next four regular dates complete the window.
 - R-6.3. The calculator merges weekly dates in local time. At a clock change it uses the first repeated time or the transition instant for a missing time. The intended weekday determines the following week.
-- R-6.4. Changing or removing an override follows Rule 1. A scheduled weekly registration after Stop gives way to new bridges. The current backup stays.
+- R-6.4. Changing or removing an override follows Rules 1 and 2. While today is left out, skip next and next time only start after the anchor. Undo checks the last ring again. A scheduled weekly registration after Stop gives way to new bridges. The current backup stays.
 - R-6.5. A settings change replaces future bridges one date at a time. It preserves the running ID and a future modified date. A date already covered by a retained bridge keeps its existing settings. The old bridge stays until the new registration succeeds. If both writes fail or the old bridge survives cancellation, the old bridge keeps its settings and the store tries to remove the replacement. If neither registration can be removed, the override keeps both IDs. A successful cancel counts if the verification read fails. Dates outside the new window are removed. Completion leaves good registrations in place and restores only an exhausted override.
 - R-6.6. Stop retires a bridge kept only for an edit or undo, even before the anchor. Otherwise the override ends when the anchor passes and no future bridge remains. A live override removes a competing weekly registration. A future reference requires a listed ID if the read succeeds. Stop moves retired pending bridge IDs and the fired reference to the parent. It enables a skipped alarm and restores the weekly schedule.
 - R-6.7. An ordinary AlarmKit update can restore the regular schedule after the anchor. It applies Rule 1 and waits for bridge references due in the last 15 minutes in case Stop still has to record a request. Restoration saves the model before scheduling and reloads after the write.
@@ -158,7 +166,7 @@ The widget uses the running reasons from Rule 1. Ringing, snoozes, pending or op
 
 The device authenticates on, off, skip next and undo skip locally. The app serializes these requests, checks permission and the saved revision, and uses one successful AlarmKit read for both row state and running reasons. An unreadable store or AlarmKit read blocks the request. The app also checks the schedules of owned registrations. A fixed or local occurrence from ten seconds before the tap through two seconds after it blocks every action, even while AlarmKit reports it as scheduled. These restrictions apply only to widget actions.
 
-Accepted requests use the store’s enable path. Skip requires repeat days and no live time modification. The displayed occurrence must match the scheduler’s choice within one second and both dates must be more than two seconds away. A skipped series keeps its switch on. Turning it off disables the series. Undo restores the regular schedule. A surviving obsolete registration gets one cancellation retry only after a fresh read confirms a mismatch and the registration is unchanged, scheduled and outside the protected window. The widget requests a fresh snapshot after every action, including refusals.
+Accepted requests use the store’s enable path. Skip requires repeat days and no live time modification. The displayed occurrence must match the scheduler’s choice within one second and both dates must be more than two seconds away. A skipped series keeps its switch on. Turning it off disables the series. Undo follows Rule 2. When today is left out, the row is on, has no skipped date and offers skip for the next registered ring. A replacement bridge can take the place of the weekly registration during undo. A surviving obsolete registration gets one cancellation retry only after a fresh read confirms a mismatch and the registration is unchanged, scheduled and outside the protected window. The widget requests a fresh snapshot after every action, including refusals.
 
 ## 13. Startup and diagnostics
 

@@ -472,6 +472,11 @@ final class AlarmStore: ObservableObject {
         var references: [UUID: AlertReference] = [:]
         for id in [alarm.id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []) {
             references[id] = alertReferenceStore.reference(alarmKitID: id)
+            if snapshot?.contains(where: { $0.id == id && $0.state == .alerting }) == true {
+                AlarmIntentLifecycle.recordRing(
+                    id, for: alarm, alarmManager: alarmManager, defaults: defaults, registrations: snapshot, now: now
+                )
+            }
         }
         let pending = persistence.loadPendingDisarmAlarmIDs()
         let state = AlarmRunningState(
@@ -536,6 +541,7 @@ final class AlarmStore: ObservableObject {
         }
         cancelReplacedBridges(bridgeIDsToCancel.subtracting(retained))
         alarms[index] = updated
+        if await leaveOutTodayIfNeeded(at: index) { return }
         alarms = sortAlarms(alarms)
         saveAlarms()
         backUpAlarmSettingsAfterLocalChange()
@@ -564,8 +570,22 @@ final class AlarmStore: ObservableObject {
         await activateOverride(at: index, modifiedTime: (time.hour ?? alarm.hour, time.minute ?? alarm.minute))
     }
 
+    private func leaveOutTodayIfNeeded(at index: Int, now: Date = .now) async -> Bool {
+        let alarm = alarms[index]
+        let calendar = Calendar.autoupdatingCurrent
+        guard alarm.isRepeating, !alarm.isNap,
+              let last = LastRingStore.date(for: alarm.id, defaults: defaults),
+              calendar.isDate(last, inSameDayAs: now),
+              let next = BridgeDateCalculator.nextOccurrences(
+                count: 1, hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,
+                after: now, calendar: calendar
+              ).first, calendar.isDate(next, inSameDayAs: now) else { return false }
+        await activateOverride(at: index, modifiedTime: nil, leaveOutToday: next)
+        return true
+    }
+
     private func activateOverride(
-        at index: Int, modifiedTime: (hour: Int, minute: Int)?,
+        at index: Int, modifiedTime: (hour: Int, minute: Int)?, leaveOutToday: Date? = nil,
         widgetSkip: Date? = nil, now: () -> Date = { .now }
     ) async {
         let alarm = alarms[index]
@@ -573,12 +593,19 @@ final class AlarmStore: ObservableObject {
         let kind: OverrideKind = modifiedTime == nil ? .skipNext : .modifyNext
         var retained = [UUID]()
         let running = widgetSkip == nil && isRunning(alarm) { retained.append($0) }
+        var start = now()
+        if let leaveOutToday {
+            // The bridge search advances by one second. Keep the chosen occurrence even at the minute boundary.
+            start = leaveOutToday.addingTimeInterval(-2)
+        } else if alarm.isEnabled, let override = alarm.activeOverride, override.kind == .skipNext {
+            start = max(start, override.restoreAnchorDate)
+        }
         let result = BridgeDateCalculator.bridgeDates(
             hour: alarm.hour, minute: alarm.minute,
             repeatDays: alarm.repeatDays,
             overrideKind: kind,
             modifiedTime: modifiedTime,
-            referenceDate: now()
+            referenceDate: start
         )
         if let widgetSkip {
             guard !running, AlarmWidgetEvidence.sameOccurrence(result.restoreAnchorDate, widgetSkip),
@@ -595,7 +622,7 @@ final class AlarmStore: ObservableObject {
             restoreAnchorDate: result.restoreAnchorDate
         )
         alarms[index].nextTriggerOverrideDate = kind == .modifyNext ? result.bridgeDates[0] : nil
-        alarms[index].isEnabled = kind == .modifyNext
+        alarms[index].isEnabled = leaveOutToday != nil || kind == .modifyNext
         if !running { alarms[index].snoozeCount = 0 }
         alarms[index].changedWhileRunning = false
         alarms[index].updatedAt = .now
@@ -649,6 +676,7 @@ final class AlarmStore: ObservableObject {
             try? alarmManager.stop(id: backstopID)
             try? alarmManager.cancelAndRefreshWidget(id: backstopID)
         }
+        LastRingStore.clear(for: alarm.id, defaults: defaults)
         LastRingtoneStore.clear(forAlarm: alarm.id, defaults: defaults)
 
         // Clean up wake-check session if active
@@ -755,7 +783,9 @@ final class AlarmStore: ObservableObject {
               latest.rows.first(where: { $0.id == id })?.state == .mismatch,
               !nearWidgetRing(alarm, registrations: after, now: now()),
               // A failed undo can leave an old bridge as the only ring.
-              !enabled || after.contains(where: { $0.id == id }) else { return }
+              !enabled || after.contains(where: {
+                  $0.id == id || saved.activeOverride?.bridgeAlarmIDs.contains($0.id) == true
+              }) else { return }
         let obsolete = Set([id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []))
             .subtracting(saved.activeOverride?.bridgeAlarmIDs ?? [])
         for entry in after where obsolete.contains(entry.id) && entry.state == .scheduled {
@@ -806,8 +836,8 @@ final class AlarmStore: ObservableObject {
     ) async {
         let alarm = alarms[index]
         // Un-skip: toggling on while skip-next is active
-        if enabled, alarms[index].activeOverride?.kind == .skipNext {
-            await clearOverrideAndRestore(alarmIndex: index, fromWidget: fromWidget)
+        if enabled, alarms[index].isSkippingNext {
+            await clearOverrideAndRestore(alarmIndex: index, fromWidget: fromWidget, now: now())
             backUpAlarmSettingsAfterLocalChange()
             return
         }
@@ -845,6 +875,7 @@ final class AlarmStore: ObservableObject {
         if enabled, !running {
             alarms[index].lifecycleState = .scheduled
         }
+        if enabled, await leaveOutTodayIfNeeded(at: index, now: now()) { return }
 
         alarms = sortAlarms(alarms)
         saveAlarms()
@@ -1860,12 +1891,13 @@ final class AlarmStore: ObservableObject {
         await reconcileLateWrite(alarmID: alarm.id, reason: reason, written: config)
     }
 
-    private func clearOverrideAndRestore(alarmIndex index: Int, fromWidget: Bool = false) async {
+    private func clearOverrideAndRestore(alarmIndex index: Int, fromWidget: Bool = false, now: Date = .now) async {
         let alarm = alarms[index]
         let bridgeIDs = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
         var retained = [UUID]()
         let running = !fromWidget && isRunning(alarm) { retained.append($0) }
         alarms[index].changedWhileRunning = running
+        if await leaveOutTodayIfNeeded(at: index, now: now) { return }
         alarms[index].activeOverride?.bridgeAlarmIDs = retained
         if retained.isEmpty { alarms[index].activeOverride = nil }
         alarms[index].nextTriggerOverrideDate = nil
@@ -2102,6 +2134,7 @@ final class AlarmStore: ObservableObject {
             alarms.removeAll { $0.id == id }
             runtimePhases.removeValue(forKey: id)
             remoteStates.removeValue(forKey: id)
+            LastRingStore.clear(for: id, defaults: defaults)
             LastRingtoneStore.clear(forAlarm: id, defaults: defaults)
             saveAlarms()
             IntentDiagnostics.alarm(.delete, id: id, reason: reason, defaults: defaults)
@@ -2259,6 +2292,13 @@ final class AlarmStore: ObservableObject {
         // Pure reload — no cleanup, no deletion, no races with intents.
         load(persistedAlarms)
         restoreLegacySnoozeMarks(incoming)
+        for entry in incoming where entry.state == .alerting {
+            if let parent = resolveParentAlarm(for: entry.id)?.alarm {
+                AlarmIntentLifecycle.recordRing(
+                    entry.id, for: parent, alarmManager: alarmManager, defaults: defaults, registrations: incoming
+                )
+            }
+        }
 
         rebuildRuntimePhases()
         sweepStaleBackstops()

@@ -46,6 +46,8 @@ enum WidgetSnapshotBuilder {
                         guard registration.state == .scheduled, date > now else { continue }
                         schedule = .fixed(date)
                     case .relative(let hour, let minute, let days):
+                        // A ringing parent can stay until Stop while bridges own all future rings.
+                        if id == alarm.id, alarm.activeOverride != nil, !alarm.changedWhileRunning { continue }
                         if days.isEmpty {
                             guard registration.state == .scheduled, !disarming || armedEdit else { continue }
                         }

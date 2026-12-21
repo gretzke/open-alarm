@@ -55,7 +55,7 @@ struct AlarmRowView: View {
         if isSkippingNextDisplayActive {
             return false
         }
-        return alarm.isEnabled || alarm.activeOverride?.kind == .skipNext
+        return alarm.isEnabled || alarm.isSkippingNext
     }
 
     private var showsOverrideTime: Bool {
@@ -96,19 +96,7 @@ struct AlarmRowView: View {
         }
 
         if alarm.isRepeating {
-            if isSkippingNextDisplayActive, let skipUntil = alarm.activeOverride?.restoreAnchorDate {
-                return nextRepeatingDate(after: skipUntil)
-            }
-
-            if let overrideDate = activeOverrideDate {
-                return overrideDate
-            }
-
-             if let override = alarm.activeOverride, override.kind == .modifyNext {
-                return nextRepeatingDate(after: override.restoreAnchorDate)
-            }
-
-            return nextRepeatingDate(after: now)
+            return BridgeDateCalculator.nextRunDate(for: alarm, after: now)
         }
 
         if let overrideDate = activeOverrideDate {
@@ -157,28 +145,6 @@ struct AlarmRowView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.glass)
-    }
-
-    private func nextRepeatingDate(after referenceDate: Date) -> Date? {
-        let searchStart = referenceDate.addingTimeInterval(1)
-
-        let candidates = alarm.sortedRepeatDays.compactMap { weekday -> Date? in
-            var components = DateComponents()
-            components.weekday = weekday.rawValue
-            components.hour = alarm.hour
-            components.minute = alarm.minute
-            components.second = 0
-
-            return calendar.nextDate(
-                after: searchStart,
-                matching: components,
-                matchingPolicy: .nextTime,
-                repeatedTimePolicy: .first,
-                direction: .forward
-            )
-        }
-
-        return candidates.min()
     }
 
     private func nextOneTimeDate(after referenceDate: Date) -> Date? {

@@ -294,6 +294,11 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         return settings
     }
 
+    // Exercise weekly replacement without requesting a second ring today.
+    func weeklyEditTime(minutesAgo: Int = 20) -> Date {
+        max(Calendar.current.startOfDay(for: .now), .now.addingTimeInterval(-Double(minutesAgo * 60)))
+    }
+
     func prepare(
         _ kind: AlarmKind, age: TimeInterval = 60, napDefaults: Bool = false, overrideKind: OverrideKind = .modifyNext
     ) async throws -> Occurrence {
@@ -402,6 +407,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         var alarms = persistence.loadUserAlarms()
         let index = try XCTUnwrap(alarms.firstIndex { $0.id == occurrence.alarm.id })
         var alarm = alarms[index]
+        AlarmIntentLifecycle.recordRing(id, for: alarm, alarmManager: manager, defaults: defaults)
         let settings = effectiveDefaults(occurrence)
         let resolved = alarm.resolvedSharedSettings(defaults: settings)
         let fired = references.reference(alarmKitID: id)
@@ -463,10 +469,11 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         var pending = persistence.loadPendingDisarmAlarmIDs()
         pending.insert(id)
         persistence.savePendingDisarmAlarmIDs(pending)
-        try? manager.stop(id: id)
         let resolved = try XCTUnwrap(AlarmIntentLifecycle.resolveParentAlarm(
             for: id, in: persistence.loadUserAlarms(), persistence: persistence, alertReferenceStore: references
         ))
+        AlarmIntentLifecycle.recordRing(id, for: resolved.alarm, alarmManager: manager, defaults: defaults)
+        try? manager.stop(id: id)
         let parentID = resolved.alarm.id
         let previous = BackstopSlotStore.backstopID(forParent: parentID, defaults: defaults)
         if !persistence.effectiveTasks(from: resolved.settings).isEmpty || resolved.settings.wakeUpCheckEnabled {
@@ -637,7 +644,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             expected = .runtimeSchedule(for: alarm)
         } else {
             var draft = AlarmDraft(alarm: alarm)
-            draft.time = Date.now.addingTimeInterval(alarm.snoozeCount > 0 ? 30 * 60 : 7200)
+            draft.time = alarm.isRepeating ? weeklyEditTime() : Date.now.addingTimeInterval(alarm.snoozeCount > 0 ? 30 * 60 : 7200)
             try await store.updateAlarm(alarm, with: draft)
             let calendar = Calendar.autoupdatingCurrent
             expected = .relative(

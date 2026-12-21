@@ -27,7 +27,7 @@ final class RunningAlarmEditTests: ActiveOccurrenceTestCase {
                 if stage == .tasks || stage == .check { XCTAssertEqual(manager.calls, afterOff, "\(kind)") }
             } else {
                 var draft = AlarmDraft(alarm: current)
-                draft.time = Date.now.addingTimeInterval(7200)
+                draft.time = current.isRepeating ? weeklyEditTime() : Date.now.addingTimeInterval(7200)
                 try await store.updateAlarm(current, with: draft)
                 XCTAssertEqual(manager.calls, before, "\(kind)")
                 XCTAssertEqual(store.alarms.first?.hour, Calendar.current.component(.hour, from: draft.time))
@@ -308,7 +308,7 @@ extension RunningAlarmEditTests {
             XCTAssertNotEqual(persistence.loadUserAlarms().first?.lifecycleState, .awaitingDisarmChallenge)
             let current = try XCTUnwrap(reopened.alarms.first)
             var draft = AlarmDraft(alarm: current)
-            draft.time = .now.addingTimeInterval(7200)
+            draft.time = current.isRepeating ? weeklyEditTime() : .now.addingTimeInterval(7200)
             try await reopened.updateAlarm(current, with: draft)
             let edited = try XCTUnwrap(persistence.loadUserAlarms().first)
             XCTAssertEqual(edited.lifecycleState, .scheduled)

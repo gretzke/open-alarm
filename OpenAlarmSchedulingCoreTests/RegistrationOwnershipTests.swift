@@ -254,7 +254,7 @@ extension StopWithoutAppTests {
             o.store.rebuildRuntimePhases()
             XCTAssertNil(o.store.runtimePhases[o.id])
             var draft = AlarmDraft(alarm: o.alarm)
-            draft.time = .now.addingTimeInterval(7200)
+            draft.time = o.alarm.isRepeating ? weeklyEditTime() : .now.addingTimeInterval(7200)
             try await o.store.updateAlarm(o.alarm, with: draft)
             manager.failRead = false
             await o.store.handleAppOpened()

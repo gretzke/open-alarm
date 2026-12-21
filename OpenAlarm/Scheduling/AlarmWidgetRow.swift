@@ -164,7 +164,7 @@ struct AlarmWidgetEvidence {
             if running.contains(.snoozed) { return .snoozed }
             if !running.isEmpty { return .ringing }
 
-            let skipped = override?.kind == .skipNext
+            let skipped = alarm.isSkippingNext
             if !alarm.isEnabled && !skipped { return owned.isEmpty ? .off : .mismatch }
             guard let override else {
                 guard owned.count == 1, let canonical = owned.first, canonical.id == alarm.id,

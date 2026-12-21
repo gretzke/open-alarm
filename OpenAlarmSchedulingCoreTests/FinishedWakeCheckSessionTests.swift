@@ -90,7 +90,7 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
     private func editTime(_ store: AlarmStore, hours: Int, days: Set<AlarmWeekday>? = nil) async throws -> UserAlarm {
         let alarm = try XCTUnwrap(store.alarms.first)
         var draft = AlarmDraft(alarm: alarm)
-        draft.time = Date.now.addingTimeInterval(Double(hours) * 3600)
+        draft.time = alarm.isRepeating ? weeklyEditTime(minutesAgo: hours * 10) : Date.now.addingTimeInterval(Double(hours) * 3600)
         if let days { draft.repeatDays = days }
         let scope = AlarmSaveScopePolicy.shouldPrompt(existing: alarm, draft: draft, defaults: store.defaultSharedSettings)
         try await store.updateAlarm(alarm, with: draft, clearNextOverride: scope)

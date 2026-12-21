@@ -27,6 +27,12 @@ enum AlarmIntentLifecycle {
         id: UUID, persistence: AlarmPersistence, alarmManager: any AlarmManagerScheduling,
         defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults, now: Date = .now
     ) -> SnoozeResult {
+        if let parent = resolveParentAlarm(
+            for: id, in: persistence.loadUserAlarms(), persistence: persistence,
+            alertReferenceStore: AlertReferenceStore(defaults: defaults)
+        ) {
+            recordRing(id, for: parent.alarm, alarmManager: alarmManager, defaults: defaults, now: now)
+        }
         var result = SnoozeResult.notFound
         let saved = persistence.updateUserAlarms { alarms in
             guard let index = alarms.firstIndex(where: { $0.id == id })
@@ -95,6 +101,29 @@ enum AlarmIntentLifecycle {
             return nil
         }
         return resolvedAlarm(for: alarms[parentIndex], persistence: persistence)
+    }
+
+    @MainActor
+    static func recordRing(
+        _ id: UUID, for alarm: AlarmDefinition, alarmManager: any AlarmManagerScheduling,
+        defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults,
+        registrations: [ScheduledAlarm]? = nil, now: Date = .now
+    ) {
+        guard alarm.isRepeating else { return }
+        let date: Date?
+        if id == alarm.id {
+            let entries = registrations ?? (try? alarmManager.alarms) ?? (try? alarmManager.alarms)
+            guard case .relative(let hour, let minute, let days) = entries?.first(where: { $0.id == id })?.schedule,
+                  !days.isEmpty else { return }
+            date = BridgeDateCalculator.latestOccurrence(
+                hour: hour, minute: minute, repeatDays: days, at: now, calendar: .autoupdatingCurrent
+            )
+        } else {
+            guard let reference = AlertReferenceStore(defaults: defaults).reference(alarmKitID: id),
+                  reference.parentAlarmID == alarm.id, reference.isSnooze != true else { return }
+            date = reference.expectedFireDate
+        }
+        if let date { LastRingStore.record(date, for: alarm.id, defaults: defaults) }
     }
 
     private static func resolvedAlarm(

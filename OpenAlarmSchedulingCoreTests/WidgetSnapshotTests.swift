@@ -211,7 +211,7 @@ extension WidgetSnapshotTests {
             if state == .tasks { try await stopForTasks(occurrence) }
             let alarm = try XCTUnwrap(occurrence.store.alarms.first)
             var draft = AlarmDraft(alarm: alarm)
-            draft.time = .now.addingTimeInterval(7200)
+            draft.time = weeklyEditTime()
             try await occurrence.store.updateAlarm(alarm, with: draft)
 
             let held = try manager.alarms.first { $0.id == alarm.id }

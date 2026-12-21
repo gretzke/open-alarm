@@ -132,6 +132,27 @@ enum BridgeDateCalculator {
         ) ?? sameDayDate
     }
 
+    static func nextRunDate(for alarm: UserAlarm, after now: Date, calendar: Calendar = .autoupdatingCurrent) -> Date? {
+        if let modified = alarm.nextTriggerOverrideDate, modified > now { return modified }
+        return nextOccurrences(
+            count: 1, hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,
+            after: max(now, alarm.activeOverride?.restoreAnchorDate ?? now), calendar: calendar
+        ).first
+    }
+
+    static func latestOccurrence(
+        hour: Int, minute: Int, repeatDays: [AlarmWeekday], at now: Date, calendar: Calendar
+    ) -> Date? {
+        guard let start = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: now)) else {
+            return nil
+        }
+        // Include last week's matching weekday when today's time is still ahead.
+        return nextOccurrences(
+            count: repeatDays.count + 1, hour: hour, minute: minute, repeatDays: repeatDays,
+            after: start.addingTimeInterval(-1), calendar: calendar
+        ).last { $0 <= now }
+    }
+
     static func nextOccurrences(
         count: Int,
         hour: Int,

@@ -6,7 +6,7 @@ extension StopWithoutAppTests {
     private func editTime(_ o: Occurrence, offset: TimeInterval = 7200) async throws -> UserAlarm {
         let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
         var draft = AlarmDraft(alarm: saved)
-        draft.time = Date.now.addingTimeInterval(offset)
+        draft.time = saved.isRepeating ? weeklyEditTime() : Date.now.addingTimeInterval(offset)
         try await o.store.updateAlarm(saved, with: draft)
         return try XCTUnwrap(persistence.loadUserAlarms().first)
     }
