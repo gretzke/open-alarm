@@ -1075,9 +1075,7 @@ final class AlarmStore: ObservableObject {
 
         if runtimePhases[alarmID] == nil { runtimePhases[alarmID] = .awaitingWakeCheck }
         await process(event: .wakeCheckConfirmed(modifiedDuringSession: alarm.changedWhileRunning), for: alarmID)
-        if case .overrideActive = runtimePhases[alarmID] {
-            await restoreExhaustedOverride(for: alarmID, registrations: try? alarmManager.alarms)
-        }
+        await refreshRemainingRings(for: alarmID)
     }
 
     /// Tracks which alarm IDs have already received a notification-tap grace
@@ -1315,14 +1313,7 @@ final class AlarmStore: ObservableObject {
             )
         }
 
-        // Refresh bridge runtime IDs after returning to override-active.
-        if case .overrideActive = phase, let override = alarms.first(where: { $0.id == alarmID })?.activeOverride {
-            let runtimeAlarms = try? alarmManager.alarms
-            let runtimeIDs = Set((runtimeAlarms ?? []).map { $0.id })
-            let liveBridgeIDs = Set(override.bridgeAlarmIDs.filter { runtimeIDs.contains($0) })
-            runtimePhases[alarmID] = .overrideActive(bridgeAlarmIDs: liveBridgeIDs)
-            await restoreExhaustedOverride(for: alarmID, registrations: runtimeAlarms)
-        }
+        await refreshRemainingRings(for: alarmID)
 
         // Revoke any backstop slot survivor. The manager's own registration was
         // already stopped by complete(), so anything in the slot here is a LATE
@@ -1454,9 +1445,7 @@ final class AlarmStore: ObservableObject {
             )
         }
         if let override = alarm.activeOverride {
-            guard override.isExhausted(at: .now, registrations: try? alarmManager.alarms, fireDate: {
-                alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate
-            }) else { return nil }
+            guard isExhausted(override) else { return nil }
             retireOverride(at: index)
             for bridge in override.bridgeAlarmIDs {
                 try? alarmManager.stop(id: bridge)
@@ -2107,15 +2096,21 @@ final class AlarmStore: ObservableObject {
         }
     }
 
-    // A completed Stop is proof that the due bridge is over. Unlike an
-    // unsolicited AlarmKit update it need not wait for the grace period.
-    private func restoreExhaustedOverride(for id: UUID, registrations: [ScheduledAlarm]?) async {
-        guard let index = alarms.firstIndex(where: { $0.id == id }),
-              let override = alarms[index].activeOverride,
-              override.isExhausted(at: .now, registrations: registrations, fireDate: {
-                  alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate
-              }) else { return }
-        await restoreOverride(at: index, alarm: alarms[index], override: override)
+    private func isExhausted(_ override: OverrideState) -> Bool {
+        override.isExhausted(at: .now, registrations: try? alarmManager.alarms) {
+            alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate
+        }
+    }
+
+    private func refreshRemainingRings(for id: UUID) async {
+        guard case .overrideActive = runtimePhases[id],
+              let index = alarms.firstIndex(where: { $0.id == id }),
+              let override = alarms[index].activeOverride else { return }
+        if isExhausted(override) {
+            await restoreOverride(at: index, alarm: alarms[index], override: override)
+        } else {
+            await forceRescheduleAlarm(alarms[index])
+        }
     }
 
     private func retireOverride(at index: Int) {

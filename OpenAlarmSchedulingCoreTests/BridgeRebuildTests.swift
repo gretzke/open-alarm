@@ -82,11 +82,18 @@ final class SettingsBridgeRebuildTests: ActiveOccurrenceTestCase {
             XCTAssertNotNil(store.wakeCheckSessions[alarm.id])
             if !duringCheck { await store.confirmWakeUpCheck(for: alarm.id) }
         }
-        XCTAssertEqual(Set(manager.requests.keys).subtracting([alarm.id]), Set(ids.dropFirst()))
+        if failed || duringCheck {
+            XCTAssertEqual(Set(manager.requests.keys).subtracting([alarm.id]), Set(ids.dropFirst()))
+        } else {
+            let replaced = try XCTUnwrap(store.alarms.first?.activeOverride).bridgeAlarmIDs
+            XCTAssertTrue(Set(ids).isDisjoint(with: replaced))
+            XCTAssertEqual(Set(manager.requests.keys), Set(replaced))
+            XCTAssertEqual(try bridgeDates(Set(replaced)), regular)
+        }
         XCTAssertLessThan(Date.now, anchor)
         try await changeSettings(occurrence)
         let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
-        let rebuilt = try XCTUnwrap(saved.activeOverride)
+        var rebuilt = try XCTUnwrap(saved.activeOverride)
         XCTAssertEqual(saved.nextTriggerOverrideDate, modified)
         XCTAssertEqual(rebuilt.restoreAnchorDate, anchor)
         if duringCheck {
@@ -96,7 +103,8 @@ final class SettingsBridgeRebuildTests: ActiveOccurrenceTestCase {
                 assertRegistration(occurrence, schedule: .fixed(date), settings: initialSettings, id: id)
             }
             guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Missing backup") }
-            return
+            await store.confirmWakeUpCheck(for: alarm.id)
+            rebuilt = try XCTUnwrap(store.alarms.first?.activeOverride)
         }
         XCTAssertTrue(Set(ids).isDisjoint(with: rebuilt.bridgeAlarmIDs))
         XCTAssertEqual(rebuilt.bridgeAlarmIDs.count, regular.count)

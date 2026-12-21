@@ -227,3 +227,32 @@ extension ReviewRegressionTests {
         }
     }
 }
+
+extension ReviewRegressionTests {
+    func testDefaultsChangeAfterOverrideDuringCheckOrSnooze() async throws {
+        for skip in [false, true] {
+            for check in [false, true] {
+                let o = try await prepare(.repeating)
+                try await ring(o)
+                if check {
+                    try await stopForTasks(o)
+                    await o.store.completeDisarmChallenge(for: o.id)
+                } else {
+                    try await snooze(o)
+                }
+                try await changeNext(o, skip: skip)
+                try await changeSettings(o)
+                if check {
+                    await o.store.confirmWakeUpCheck(for: o.id)
+                } else {
+                    try await changeSettings(o, .disable)
+                    try await ring(o, observed: false)
+                    try await stopForTasks(o)
+                    await o.store.completeDisarmChallenge(for: o.id)
+                }
+                XCTAssertNil(o.store.wakeCheckSessions[o.id])
+                try assertFutureBridges(o)
+            }
+        }
+    }
+}

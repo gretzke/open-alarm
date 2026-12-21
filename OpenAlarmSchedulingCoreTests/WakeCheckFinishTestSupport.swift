@@ -531,6 +531,29 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         }
     }
 
+    func bridgeDates(_ ids: Set<UUID>) throws -> [Date] {
+        try ids.map { try XCTUnwrap(references.reference(alarmKitID: $0)).expectedFireDate }.sorted()
+    }
+
+    @discardableResult
+    func assertRebuiltDailyBridges(_ store: AlarmStore, replacing old: Set<UUID>, dates: [Date]) throws -> Set<UUID> {
+        let alarm = try XCTUnwrap(store.alarms.first)
+        let ids = try XCTUnwrap(alarm.activeOverride).bridgeAlarmIDs
+        XCTAssertTrue(old.isDisjoint(with: ids))
+        XCTAssertEqual(Set(manager.requests.keys), Set(ids))
+        XCTAssertEqual(ids.count, SchedulingConstants.bridgeWindowSize)
+        var expected = dates
+        if expected.count == SchedulingConstants.bridgeWindowSize - 1 {
+            expected.append(try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: XCTUnwrap(dates.last))))
+        }
+        XCTAssertEqual(try bridgeDates(Set(ids)), expected)
+        let o = Occurrence(kind: .modified, alarm: alarm, store: store)
+        for (id, date) in zip(ids, expected) {
+            assertRegistration(o, schedule: .fixed(date), settings: store.defaultSharedSettings, id: id)
+        }
+        return Set(ids)
+    }
+
     func finish(_ occurrence: Occurrence, cycle: Int = 1) async throws {
         let store = occurrence.store
         let parent = occurrence.alarm.id
@@ -547,6 +570,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             .resolvedSharedSettings(defaults: effectiveDefaults(occurrence))
         // The next repeating registration can update the reference while tasks are visible.
         let tone = try XCTUnwrap(references.reference(alarmKitID: occurrence.id)?.ringtoneID)
+        let bridges = Set(occurrence.alarm.activeOverride?.bridgeAlarmIDs ?? [])
+        let remainingDates = try bridgeDates(bridges.subtracting([occurrence.id]))
         await store.completeDisarmChallenge(for: parent)
         XCTAssertNil(manager.requests[slot])
         XCTAssertNil(BackstopSlotStore.backstopID(forParent: parent, defaults: defaults))
@@ -561,13 +586,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             XCTAssertEqual(ringtone, tone)
             await store.confirmWakeUpCheck(for: parent)
         }
-        if let bridges = occurrence.alarm.activeOverride?.bridgeAlarmIDs {
-            XCTAssertNil(manager.requests[occurrence.id])
-            XCTAssertEqual(Set(manager.requests.keys), Set(bridges.dropFirst()))
-            for id in bridges.dropFirst() {
-                let date = try XCTUnwrap(references.reference(alarmKitID: id)?.expectedFireDate)
-                assertRegistration(occurrence, schedule: .fixed(date), settings: initialSettings, id: id)
-            }
+        if !bridges.isEmpty {
+            try assertRebuiltDailyBridges(store, replacing: bridges, dates: remainingDates)
             await store.handleAppOpened()
             XCTAssertNil(store.alarms.first?.activeOverride)
             XCTAssertEqual(Set(manager.requests.keys), [parent])
