@@ -332,3 +332,60 @@ final class BridgeDateCalculatorTests: XCTestCase {
         )
     }
 }
+
+final class BridgeClockChangeTests: XCTestCase {
+    private var berlin: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        return calendar
+    }
+
+    private func date(_ month: Int, _ day: Int, _ hour: Int = 2, _ minute: Int = 30) -> Date {
+        berlin.date(from: DateComponents(year: 2027, month: month, day: day, hour: hour, minute: minute))!
+    }
+
+    private func rebuild(after start: Date, days: [AlarmWeekday] = [.sunday]) -> [Date] {
+        BridgeDateCalculator.rebuiltBridgeDates(
+            hour: 2, minute: 30, repeatDays: days,
+            override: OverrideState(kind: .modifyNext, bridgeAlarmIDs: [], restoreAnchorDate: start),
+            nextTriggerOverrideDate: start, referenceDate: start, calendar: berlin
+        )
+    }
+
+    func testRebuildKeepsClockChangeSunday() {
+        let anchor = date(3, 21, 4)
+        let created = BridgeDateCalculator.bridgeDates(
+            hour: 2, minute: 30, repeatDays: [.sunday], overrideKind: .modifyNext,
+            modifiedTime: (4, 30), referenceDate: date(3, 20, 12), calendar: berlin
+        )
+        XCTAssertEqual(created.restoreAnchorDate, anchor)
+        let rebuilt = rebuild(after: anchor)
+        XCTAssertEqual(rebuilt, [date(3, 28, 3, 0), date(4, 4), date(4, 11), date(4, 18), date(4, 25)])
+        XCTAssertEqual(created.bridgeDates.dropFirst(), rebuilt.prefix(4))
+
+        // The autumn overlap uses the first 02:30 (00:30 UTC) only.
+        let autumn = rebuild(after: date(10, 24, 4))
+        XCTAssertEqual(autumn[0], date(10, 31, 0, 30).addingTimeInterval(7200))
+        XCTAssertEqual(autumn[1], date(11, 7))
+        XCTAssertEqual(rebuild(after: autumn[0]).first, date(11, 7))
+    }
+
+    func testCreationBeforeAndAfterSundayAlarm() {
+        func skip(after start: Date) -> BridgeDateCalculator.Result {
+            BridgeDateCalculator.bridgeDates(
+                hour: 2, minute: 30, repeatDays: [.sunday], overrideKind: .skipNext,
+                modifiedTime: nil, referenceDate: start, calendar: berlin
+            )
+        }
+        let before = skip(after: date(3, 21, 1))
+        XCTAssertEqual(before.restoreAnchorDate, date(3, 21))
+        XCTAssertEqual(before.bridgeDates[0], date(3, 28, 3, 0))
+        XCTAssertEqual(before.bridgeDates[1], date(4, 4))
+        let after = skip(after: date(3, 21, 4))
+        XCTAssertEqual(after.restoreAnchorDate, date(3, 28, 3, 0))
+        XCTAssertEqual(after.bridgeDates[0], date(4, 4))
+
+        let daily = rebuild(after: date(3, 26, 4), days: AlarmWeekday.allCases)
+        XCTAssertEqual(daily, [date(3, 27), date(3, 28, 3, 0), date(3, 29), date(3, 30), date(3, 31)])
+    }
+}

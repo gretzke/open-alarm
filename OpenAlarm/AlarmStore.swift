@@ -2145,9 +2145,8 @@ final class AlarmStore: ObservableObject {
             // the intent persists the parent's snoozeCount, so a zero count
             // means any near-future reference is a sibling occurrence — it
             // must not defer, or a failed sibling schedule could suppress the
-            // canonical restore across a real occurrence). References are
-            // written before scheduling, so a twice-failed bridge can defer
-            // restore for the backward window; that delay is accepted.
+            // canonical restore across a real occurrence). A failed bridge
+            // retry clears its reference if it still matches that attempt.
             let snoozeInFlight = alarm.snoozeCount > 0
             let hasBridgeCycleInFlight = override.bridgeAlarmIDs.contains { bridgeID in
                 isRegistrationInFlight(bridgeID, snoozeInFlight: snoozeInFlight, now: now)

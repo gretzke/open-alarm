@@ -142,22 +142,25 @@ enum BridgeDateCalculator {
     ) -> [Date] {
         var dates: [Date] = []
 
+        // Matching weekday and time together can skip a spring-forward Sunday.
+        // Resolve the time on each date so the gap does not shift later weeks.
+        func occurrence(daysFrom date: Date, offset: Int) -> Date? {
+            guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: date)) else {
+                return nil
+            }
+            return calendar.date(
+                bySettingHour: hour, minute: minute, second: 0, of: day,
+                matchingPolicy: .nextTime, repeatedTimePolicy: .first, direction: .forward
+            )
+        }
+
+        let startWeekday = calendar.component(.weekday, from: referenceDate)
         var nextPerDay: [(weekday: AlarmWeekday, date: Date)] = repeatDays.compactMap { weekday in
-            var components = DateComponents()
-            components.weekday = weekday.rawValue
-            components.hour = hour
-            components.minute = minute
-            components.second = 0
-
-            guard let next = calendar.nextDate(
-                after: referenceDate,
-                matching: components,
-                matchingPolicy: .nextTime,
-                repeatedTimePolicy: .first,
-                direction: .forward
-            ) else { return nil }
-
-            return (weekday, next)
+            let offset = (weekday.rawValue - startWeekday + 7) % 7
+            guard let candidate = occurrence(daysFrom: referenceDate, offset: offset) else { return nil }
+            if candidate > referenceDate { return (weekday, candidate) }
+            guard let nextWeek = occurrence(daysFrom: candidate, offset: 7) else { return nil }
+            return (weekday, nextWeek)
         }
 
         while dates.count < count {
@@ -168,7 +171,7 @@ enum BridgeDateCalculator {
             let earliest = nextPerDay[minIndex]
             dates.append(earliest.date)
 
-            if let nextWeek = calendar.date(byAdding: .day, value: 7, to: earliest.date) {
+            if let nextWeek = occurrence(daysFrom: earliest.date, offset: 7) {
                 nextPerDay[minIndex] = (earliest.weekday, nextWeek)
             } else {
                 nextPerDay.remove(at: minIndex)
