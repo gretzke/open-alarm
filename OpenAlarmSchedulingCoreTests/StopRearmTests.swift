@@ -399,3 +399,53 @@ extension StopWithoutAppTests {
         assertRegistration(o, schedule: .fixed(date), settings: initialSettings)
     }
 }
+
+extension StopWithoutAppTests {
+    func testSixthRingSnoozeSurvivesLaunch() async throws {
+        let last = try await readyToStop(lastBridge: true)
+        try await performStopIntent(last.id)
+        let alarm = try XCTUnwrap(persistence.loadUserAlarms().first)
+        let sixth = Occurrence(kind: .repeating, alarm: alarm, store: launchStore())
+        try await ring(sixth, observed: false)
+        let date = try await snooze(sixth, observed: false)
+        visible = true
+        let store = launchStore()
+        await store.handleAppOpened()
+        XCTAssertNil(store.disarmPresentation)
+        XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().isEmpty)
+        XCTAssertEqual(Set(manager.requests.keys), [alarm.id])
+        assertRegistration(sixth, schedule: .fixed(date), settings: initialSettings)
+    }
+
+    func testSnoozeClearsOnlyThisParentsPendingIDs() async throws {
+        let o = try await prepare(.modified)
+        let retired = UUID()
+        let other = makeAlarm(.repeating)
+        let unknown = UUID()
+        var alarm = o.alarm
+        alarm.lifecycleState = .awaitingDisarmChallenge
+        persistence.saveUserAlarms([alarm, other])
+        references.record(AlertReference(
+            expectedFireDate: .now, ringtoneID: initialSettings.ringtoneID, parentAlarmID: alarm.id
+        ), alarmKitID: retired)
+        persistence.savePendingDisarmAlarmIDs([alarm.id, o.id, retired, other.id, unknown])
+        try await ring(o, observed: false)
+        try await snooze(o, observed: false)
+        XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), [other.id, unknown])
+        XCTAssertEqual(persistence.loadUserAlarms().first?.lifecycleState, .scheduled)
+    }
+
+    func testNextRegularRingHasThreeSnoozes() async throws {
+        shuffle = true
+        let o = try await readyToStop()
+        try await performStopIntent(o.id)
+        let reference = try XCTUnwrap(references.reference(alarmKitID: o.id))
+        assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings, tone: reference.ringtoneID)
+        try await ringAfterSnoozes(o, count: 3)
+        XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, 3)
+        XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().isEmpty)
+        try await performStopIntent(o.id)
+        XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), [o.id])
+        assertWeekly(o.alarm, "next day")
+    }
+}

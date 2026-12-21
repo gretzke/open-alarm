@@ -65,6 +65,9 @@ struct SnoozeIntent: LiveActivityIntent {
             return .result()
         }
 
+        AlarmIntentLifecycle.clearEarlierDisarmForSnooze(
+            alarm: &alarm, alarms: alarms, persistence: persistence
+        )
         alarm.snoozeCount += 1
         alarm.updatedAt = .now
 

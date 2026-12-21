@@ -375,17 +375,27 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         var alarm = alarms[index]
         let settings = effectiveDefaults(occurrence)
         let resolved = alarm.resolvedSharedSettings(defaults: settings)
+        let tone = RingtoneCatalog.resolve(
+            references.reference(alarmKitID: id)?.ringtoneID
+                ?? LastRingtoneStore.lastRingtoneID(forAlarm: alarm.id, defaults: defaults)
+                ?? resolved.ringtoneID
+        ).id
         XCTAssertTrue(resolved.canSnoozeAgain(currentCount: alarm.snoozeCount))
+        AlarmIntentLifecycle.clearEarlierDisarmForSnooze(
+            alarm: &alarm, alarms: alarms, persistence: persistence, alertReferenceStore: references
+        )
         alarm.snoozeCount += 1
         alarm.updatedAt = .now
-        let date = Date.now.addingTimeInterval(TimeInterval(resolved.snoozeDurationMinutes * 60))
+        let seconds = resolved.snoozeDurationMinutes == 0
+            ? SchedulingConstants.debugSentinelSeconds
+            : TimeInterval(resolved.snoozeDurationMinutes * 60)
+        let date = Date.now.addingTimeInterval(seconds)
         if alarm.isNap {
             alarm.fixedTriggerDate = date
             alarm.pausedRemainingSeconds = nil
         }
         alarms[index] = alarm
         persistence.saveUserAlarms(alarms)
-        let tone = references.reference(alarmKitID: id)?.ringtoneID ?? settings.ringtoneID
         references.record(
             AlertReference(expectedFireDate: date, ringtoneID: tone, parentAlarmID: alarm.id), alarmKitID: id
         )

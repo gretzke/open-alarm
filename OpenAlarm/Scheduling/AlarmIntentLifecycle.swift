@@ -144,6 +144,21 @@ enum AlarmIntentLifecycle {
         defaults.set(ids.map(\.uuidString), forKey: graceAppliedKey)
     }
 
+    // Backstops have no snooze button. A granted snooze belongs to a later ring.
+    static func clearEarlierDisarmForSnooze(
+        alarm: inout AlarmDefinition, alarms: [AlarmDefinition], persistence: AlarmPersistence,
+        alertReferenceStore: AlertReferenceStore = AlertReferenceStore()
+    ) {
+        let pending = persistence.loadPendingDisarmAlarmIDs()
+        let remaining = pending.filter { id in
+            resolveParentAlarm(
+                for: id, in: alarms, persistence: persistence, alertReferenceStore: alertReferenceStore
+            )?.alarm.id != alarm.id
+        }
+        if remaining != pending { persistence.savePendingDisarmAlarmIDs(remaining) }
+        if alarm.lifecycleState == .awaitingDisarmChallenge { alarm.lifecycleState = .scheduled }
+    }
+
     @MainActor
     static func routeLimitReachedToDisarm(
         intentID: UUID,
