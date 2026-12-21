@@ -1292,7 +1292,7 @@
 				CODE_SIGN_ENTITLEMENTS = OpenAlarm/OpenAlarm.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 116;
+				CURRENT_PROJECT_VERSION = 117;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = OpenAlarm/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -1301,7 +1301,7 @@
 					"@executable_path/Frameworks",
 				);
 				LOCALIZATIONS = "en de";
-				MARKETING_VERSION = 1.2.1;
+				MARKETING_VERSION = 1.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gretzke.openalarm;
 				PRODUCT_NAME = OpenAlarm;
 				SDKROOT = iphoneos;
@@ -1383,7 +1383,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = OpenAlarmLiveActivities/OpenAlarmLiveActivities.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 116;
+				CURRENT_PROJECT_VERSION = 117;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = OpenAlarmLiveActivities/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -1392,7 +1392,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.2.1;
+				MARKETING_VERSION = 1.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gretzke.openalarm.liveactivities;
 				PRODUCT_NAME = OpenAlarmLiveActivities;
 				SDKROOT = iphoneos;
@@ -1408,7 +1408,7 @@
 				CODE_SIGN_ENTITLEMENTS = OpenAlarm/OpenAlarm.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 116;
+				CURRENT_PROJECT_VERSION = 117;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = OpenAlarm/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -1417,7 +1417,7 @@
 					"@executable_path/Frameworks",
 				);
 				LOCALIZATIONS = "en de";
-				MARKETING_VERSION = 1.2.1;
+				MARKETING_VERSION = 1.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gretzke.openalarm;
 				PRODUCT_NAME = OpenAlarm;
 				SDKROOT = iphoneos;
@@ -1432,7 +1432,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = OpenAlarmLiveActivities/OpenAlarmLiveActivities.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 116;
+				CURRENT_PROJECT_VERSION = 117;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = OpenAlarmLiveActivities/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -1441,7 +1441,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.2.1;
+				MARKETING_VERSION = 1.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gretzke.openalarm.liveactivities;
 				PRODUCT_NAME = OpenAlarmLiveActivities;
 				SDKROOT = iphoneos;
