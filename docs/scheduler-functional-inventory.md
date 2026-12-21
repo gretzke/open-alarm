@@ -2,20 +2,24 @@
 
 ## Rule 1. Changes during a running alarm
 
-The current occurrence keeps its registration from the first ring through snoozes, tasks and the wake-up check. The app saves changes immediately. It reads the current settings when it presents tasks and schedules the next ring.
+Changes save immediately. They leave the current ring, snooze, tasks and check in place. A bridge is a fixed AlarmKit registration for one future occurrence.
 
 | State | Change | Repeating alarm | One-time alarm |
 |---|---|---|---|
-| Ringing or snoozed | Defaults | The next regular ring uses the new settings. | The change creates no new ring. |
-| Ringing or snoozed | Edit | The edited schedule starts after completion. | Completion arms the edited time once. |
-| Tasks pending or open | Defaults or edit | The existing weekly registration stays until completion. Completion applies the change. | Defaults create no new ring. An edit arms one ring after completion. |
-| Check open | Defaults or edit | The backup stays. The new schedule starts after the check ends. | The backup stays. An edit survives further check cycles and arms one ring at the end. |
-| Any running state | Skip next or next time only | The current occurrence stays. Five future bridges replace the next weekly registration. | These actions require repeat days. |
+| Ringing or snoozed | Defaults | Future bridges change now. Stop applies the settings to the weekly ring. | The change creates no new ring. |
+| Ringing or snoozed | Edit | Stop applies the new weekly schedule. | Stop arms the edited time once. |
+| Tasks pending or open | Defaults or edit | The next Stop or completion applies the change to the weekly registration. | A second edit replaces an already armed time. Otherwise the next Stop or completion applies the edit. |
+| Check open | Defaults or edit | The backup stays. Future bridges change now. | The backup stays. Confirmation or Stop of the backup applies a new edit. |
+| Any running state | Skip next or next time only | Five future bridges replace the next weekly registration. | These actions require repeat days. |
 | Any running state | Switch off | The current ring or snooze stops. Future rings stop. An active check keeps its backup. | The same rule applies. |
 | Tasks or check open | Switch on again | Completion arms the regular schedule. | Completion arms one ring. |
 | Any running state | Delete | The alarm, bridges, check and backstop are removed. | The same rule applies. |
+| App stays closed after Stop | Edit before Stop | The saved weekly time rings, even if a bridge rang early. | The edited time rings once. A time already past at Stop means the next matching time. |
+| App stays closed after Stop | Settings before Stop | The weekly ring and future bridges use the changed settings. | Settings alone create no ring. |
+| App stays closed after Stop | Skip next | The first regular date is skipped. Only the later bridges ring. | Requires repeat days. |
+| App stays closed after Stop | Next time only | The modified bridge rings first. No weekly registration competes with it. | Requires repeat days. |
 
-A bridge is a fixed AlarmKit registration for one future occurrence. After Stop, a weekly registration can coexist with a pending challenge. If the app never reopens, the backstop can ring again. The existing weekly registration still has its previous time and settings. A successful skip or next-time change leaves the five new bridges instead. Once the challenge and any check finish, the next ring uses the saved values.
+Pending tasks can still trigger the backstop. Changes made after Stop can leave the old weekly registration in place until another Stop or completion. A live snooze or check backup keeps its slot.
 
 `AlarmStore.isRunning` checks the parent ID and its bridges. A future reference marked as a snooze or an alerting registration counts. If the read fails, an uncleared reference due less than 15 minutes ago also counts. A stored, pending or visible challenge or an open check counts independently. Only the matching bridge stays when an edit replaces the others. Recovery of an old check requires a successful read and ignores the session it evaluates.
 
@@ -24,7 +28,7 @@ A bridge is a fixed AlarmKit registration for one future occurrence. After Stop,
 - R-1.1. The types are regular, nap and try-out. Naps and try-outs always delete after use.
 - R-1.2. A wall-clock trigger has an hour and minute. A fixed trigger has a date.
 - R-1.3. A regular alarm runs once or on sorted weekdays. Selecting repeat days clears delete after use. Selecting delete after use clears repeat days.
-- R-1.4. The model stores enabled state, snooze count, lifecycle state, the override, the next changed date and `changedWhileRunning`.
+- R-1.4. The model stores enabled state, snooze count, lifecycle state, the override, the next changed date, `changedWhileRunning` and the optional date of an edit already armed by Stop.
 - R-1.5. Names lose surrounding whitespace. Empty names use a localized title. Naps use the nap label.
 - R-1.6. The list sorts by hour, minute and UUID.
 - R-1.7. A new nap replaces the previous nap. The same limit applies to try-outs.
@@ -40,23 +44,25 @@ A bridge is a fixed AlarmKit registration for one future occurrence. After Stop,
 
 ## 3. AlarmKit registrations
 
-- R-3.1. The regular schedule and wake-check backup share the alarm UUID. Bridges and backstops have their own UUIDs.
+- R-3.1. The regular schedule and wake-check backup normally share the alarm UUID. R-7.4 covers a one-time edit already armed by Stop. Bridges and backstops have their own UUIDs.
 - R-3.2. A normal schedule or bridge write retries once if the alarm still owns the registration. A failed settings replacement clears its own reference. It has no automatic retry.
 - R-3.3. Replacement stops and cancels the previous registration before scheduling. A late parent write checks the current model, settings and session. The store repairs the slot up to three times. It checks again after each write. A rejected duplicate must leave the winning registration intact.
 - R-3.4. An active override blocks a new regular schedule. A bridge write checks ownership after either attempt. If the bridge loses its owner, the store cancels it and ends the loop.
 - R-3.5. Stop is always available. Snooze appears when the settings and remaining allowance permit it. The post-alert countdown uses the snooze interval. A bridge uses the parent’s settings and title and its own intent ID. Backup and force-close alarms only offer Stop. Metadata identifies the parent and try-outs.
-- R-3.6. An alert reference records the expected date, ringtone and parent ID. Regular scheduling falls back to the current date if recurrence calculation fails. A backstop uses the parent key and preserves a newer pending snooze. Stop recovery keeps the occurrence tone.
+- R-3.6. An alert reference records the expected date, ringtone and parent ID. Regular scheduling falls back to the current date if recurrence calculation fails. A backstop uses the parent key and preserves a newer pending snooze. Stop recovery keeps the occurrence tone if it remains selected.
 
 ## 4. Stop and task completion
 
 - R-4.1. Stop saves the fired ID before silencing the alarm. It resolves the parent, updates the backstop and checks the next regular ring before notifying the app. A locked phone can prevent foreground presentation.
 - R-4.2. The app resolves the parent by direct ID, bridge ID or a reference to an existing alarm. It drops unresolved requests and presents one challenge at a time. Presentation requires an active scene and available protected data. The store resets the snooze count and reads the current tasks.
-- R-4.3. Completion starts a check if enabled. Otherwise it ends any previous check and applies Rule 1. An active override takes priority over an ordinary schedule. A disabled alarm stays off. A repeating alarm or an edited one-time alarm re-arms. A disposable alarm disappears. A kept one-time alarm switches off.
+- R-4.3. Completion starts a check if enabled. Otherwise it ends any previous check and applies Rule 1. An active override takes priority over an ordinary schedule. A disabled alarm stays off. A repeating alarm re-arms. A pending one-time edit follows Rule 1. A disposable alarm disappears. A kept one-time alarm switches off.
 - R-4.4. Completion clears the parent, fired ID and current bridge IDs from the pending set. It dismisses the challenge, clears its reference and processes the next request.
-- R-4.5. Another Stop can request tasks for a backup or backstop. A duplicate completion cannot start a second check.
+- R-4.5. Another Stop can request tasks for a backup or backstop. During a check, completion only proceeds for a visible challenge of this alarm.
 - R-4.6. Tasks or a wake check require a 30-second backstop. The intent retries once and preserves the previous slot until the replacement succeeds. Without protection it removes only this parent’s slot. An unresolved Stop cancels the ID only if the stored model contains alarms.
 
-Stop checks enabled repeating alarms and skipped occurrences while the intent or parent ID remains pending. A future check, marked snooze or future fixed registration keeps its slot. An existing weekly registration stays. R-6.6 covers bridges. If the read fails, Stop needs evidence of a prior snooze, a check or an exhausted override to replace the parent. It retries once after a failed write.
+Stop checks repeating alarms, skips and edited one-time alarms while the intent or parent ID remains pending. It preserves a live check, a marked snooze and a future fixed registration. It replaces a changed weekly registration and leaves an unchanged one alone. It retries a failed write once.
+
+After a successful one-time registration, Stop records the date. Earlier backstop Stops and completion keep that registration. Once the date passes, the edit is spent. The alarm then finishes as kept or disposable, including after a snooze.
 
 If the model, settings or session change during a successful Stop write, the app repairs the current registration under R-3.3. Without a store, Stop cancels a late write only for an absent or disabled alarm.
 
@@ -76,20 +82,20 @@ If the model, settings or session change during a successful Stop write, the app
 - R-6.2. Skip uses occurrences two through six. The alarm appears off until the skipped date, which is the restore anchor. A modified occurrence uses the requested time on the first regular day or a later day if that time has passed. The anchor is the later of the original and modified times. The next four regular dates complete the window.
 - R-6.3. The calculator merges weekly dates in local time. At a clock change it uses the first repeated time or the transition instant for a missing time. The intended weekday determines the following week.
 - R-6.4. Changing or removing an override follows Rule 1. A scheduled weekly registration after Stop gives way to new bridges. The current backup stays.
-- R-6.5. After completion, the store rebuilds remaining bridges with current settings and fresh IDs. It keeps a future modified date and fills the window after the anchor. An exhausted override restores the regular schedule instead.
-- R-6.6. Stop treats an override as exhausted when the anchor passes and no future bridge remains. A future reference requires a listed ID if the read succeeds. Stop moves retired pending bridge IDs and the fired reference to the parent. It enables a skipped alarm and restores the weekly schedule.
+- R-6.5. A settings change replaces future bridges immediately. It preserves the running ID and a future modified date. Completion leaves good registrations in place and restores only an exhausted override.
+- R-6.6. Stop retires a bridge kept only for an edit or undo, even before the anchor. Otherwise the override ends when the anchor passes and no future bridge remains. A live override removes a competing weekly registration. A future reference requires a listed ID if the read succeeds. Stop moves retired pending bridge IDs and the fired reference to the parent. It enables a skipped alarm and restores the weekly schedule.
 - R-6.7. An ordinary AlarmKit update can restore the regular schedule after the anchor. It applies Rule 1 and waits for bridge references due in the last 15 minutes in case Stop still has to record a request. Restoration saves the model before scheduling and reloads after the write.
 - R-6.8. Phase reconstruction recognizes alerting and paused bridges. Otherwise it collects the live bridge IDs.
 
 ## 7. Wake-up checks
 
 - R-7.1. Completing the tasks starts a check only when the current settings request one. The store cancels the previous notification and clears grace and confirmation flags.
-- R-7.2. A session stores the alarm ID, cycle, check time, deadline, notification ID and ringtone. Each further cycle increments the counter. Rule 1 applies across cycles.
+- R-7.2. A session stores the alarm ID, cycle, check time, deadline, notification ID, ringtone and an optional separate backup ID. Each further cycle increments the counter. Rule 1 applies across cycles.
 - R-7.3. The delay ranges from 1 to 60 minutes. The response timeout has a one-minute minimum. R-15 covers zero values.
-- R-7.4. With permission the app schedules a notification at the check time. It replaces the parent registration with a fixed backup at the deadline regardless of notification permission. Stopping the backup can restore the weekly registration during tasks.
+- R-7.4. With permission the app schedules a notification at the check time. It schedules a fixed backup at the deadline regardless of notification permission. The backup uses a separate ID while an edited one-time ring occupies the parent ID. If this ring arrives first, Stop or Snooze clears the preceding check. Other backups replace the parent registration. Stopping the backup can restore the weekly registration during tasks.
 - R-7.5. A tap or confirmation action queues the alarm ID. The app suppresses foreground notification display. It shows one confirmation at a time once due and drops requests without a session. Opening the app during the response window also shows the confirmation.
 - R-7.6. A notification tap with less than 60 seconds remaining extends the deadline once to 60 seconds from now. The app reschedules the backup and persists the grace flag.
-- R-7.7. Confirmation ends the session and removes the notification, backup and confirmation UI. Pending tasks still require completion. The store preserves a restored weekly registration during those tasks. Otherwise it applies R-4.3 without starting a new check.
+- R-7.7. Confirmation ends the session and removes the notification, backup and confirmation UI. Pending tasks still require completion. The store preserves a restored weekly registration or armed one-time edit during those tasks. Otherwise it applies R-4.3 without starting a new check.
 - R-7.8. The global switch disables checks in global, nap and custom settings. An open check continues until confirmation or completion of the next tasks with checks disabled.
 - R-7.9. Edits and overrides follow Rule 1. Deletion ends the session. A late initial backup write follows R-3.3.
 - R-7.10. A launch prompt can request notification permission when an alarm requires it.
@@ -140,13 +146,13 @@ If the model, settings or session change during a successful Stop write, the app
 
 The app publishes a versioned snapshot in one App Group defaults key. The widget only reads that snapshot. A missing, corrupt or unsupported snapshot and a failed AlarmKit read show an unavailable symbol. If the saved alarm key is missing, any AlarmKit registration makes the snapshot unavailable. With no registrations the schedule is empty. Only a verified empty schedule opens the new alarm editor on tap. Other states open the Alarm tab through `openalarm://alarms`, closing the nap bedside view. The same presentation and wake-flow guards apply as for the controls.
 
-For each saved alarm the widget takes the earliest future registration under its own ID or a current bridge ID. It ignores try-outs, orphan registrations and disarm backstops. Fixed registrations such as snoozes, naps and bridges keep their instant. A one-time wall-clock schedule keeps its first publication as the reference. If that occurrence passed more than a minute ago and AlarmKit still reports it as scheduled, the publisher resets the reference. After a time zone change the widget shows unavailable from the earlier occurrence in the original or current zone until a new snapshot arrives. If the original occurrence is still ahead at publication in the new zone, the publisher resets the reference even within the local ring minute. Weekly schedules use the bridge occurrence search in the local calendar, including while alerting. While tasks are open the widget shows a weekly ring only if AlarmKit holds the registration, including after Stop restores it following a snooze or an expired wake-up check. Before the check deadline the parent ID is reserved for the backup. Only an enabled repeating alarm without an override projects a weekly occurrence after the deadline. The projection expires at the deadline. The timeline then shows unavailable until the app publishes again. An expired session produces no new projection. Overrides use the remaining bridges.
+For each saved alarm the widget takes the earliest future registration under its own ID or a current bridge ID. It ignores try-outs, orphan registrations and disarm backstops. Fixed registrations such as snoozes, naps and bridges keep their instant. A one-time wall-clock schedule keeps its first publication as the reference. If that occurrence passed more than a minute ago and AlarmKit still reports it as scheduled, the publisher resets the reference. After a time zone change the widget shows unavailable from the earlier occurrence in the original or current zone until a new snapshot arrives. If the original occurrence is still ahead at publication in the new zone, the publisher resets the reference even within the local ring minute. Weekly schedules use the bridge occurrence search in the local calendar, including while alerting. While tasks are open the widget shows a weekly ring only if AlarmKit holds the registration, including after Stop restores it following a snooze or an expired wake-up check. The widget omits one-time wall-clock registrations during tasks and checks, including an edit armed by Stop. Only an enabled repeating alarm without an override projects a weekly occurrence after the deadline. The projection expires at the deadline. The timeline then shows unavailable until the app publishes again. An expired session produces no new projection. Overrides use the remaining bridges.
 
 Persistence writes and AlarmKit updates request a refresh. The scheduler also requests one after each schedule or cancel attempt. A failed refresh leaves the scheduling result unchanged. The publisher serializes reads and repeats after a change during a run. It reloads WidgetKit when the rings change and always on scene activation, backgrounding and significant time or time zone changes. Intents flush after scheduling or cancellation. Stop, a snooze at the limit and a failed repeating snooze start the refresh after the regular ring restoration attempt. They request the foreground before waiting for the refresh. The timeline advances at local midnight and each first ring, with an unavailable entry at the first unrepresented transition or 48 hours, within a 12-entry limit. When the five-minute reload lead time has already passed, the timeline requests a reload at the cutoff. WidgetKit controls actual delivery.
 
 ## 13. Startup and diagnostics
 
-- R-13.1. Startup loads settings, alarms and sessions. It clears an orphaned challenge state if no pending ID resolves to that parent. An existing session then takes precedence over the scheduled state.
+- R-13.1. Startup loads settings, alarms and sessions. For builds 114 through 116 it marks a matching future fixed reference as a snooze if the count is positive. It excludes naps, check backups and planned bridge dates. It clears an orphaned challenge state if no pending ID resolves to that parent. An existing session then takes precedence over the scheduled state.
 - R-13.2. Opening refreshes permissions and remote state. The store processes pending confirmations and challenges, recovers eligible old checks and syncs the nap activity.
 - R-13.3. Pending or stored challenges take priority over checks, even on a failed read. With a successful read, the store repairs an orphaned check state and inspects bridges or the parent registration. Without a registration the phase is idle.
 - R-13.4. Creating, updating and enabling require AlarmKit authorization. Notification permission controls local check notifications.
