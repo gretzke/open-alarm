@@ -40,9 +40,17 @@ struct AlarmRunningState {
         _ entry: ScheduledAlarm, reference: AlertReference?, pending: Set<UUID>, now: Date,
         calendar: Calendar = .autoupdatingCurrent
     ) -> Bool {
-        guard entry.state == .scheduled, !pending.contains(entry.id), (reference?.expectedFireDate ?? .distantPast) <= now,
-              let date = occurrence(entry, through: now, calendar: calendar) else { return false }
-        return (0...5).contains(now.timeIntervalSince(date))
+        guard entry.state == .scheduled, !pending.contains(entry.id),
+              let date = occurrence(entry, through: now, calendar: calendar),
+              (0...5).contains(now.timeIntervalSince(date)) else { return false }
+        // This ring is over, or the alarm is newer, if the reference names the next one.
+        // After travel the reference matches no local occurrence and proves nothing.
+        guard let expected = reference?.expectedFireDate, expected > now,
+              case .relative(let hour, let minute, let days) = entry.schedule else { return true }
+        let next = BridgeDateCalculator.nextOccurrences(
+            count: 1, hour: hour, minute: minute, repeatDays: days, after: now, calendar: calendar
+        ).first
+        return next.map { AlarmWidgetEvidence.sameOccurrence(expected, $0) } != true
     }
 
     static func occurrence(_ entry: ScheduledAlarm, through end: Date, calendar: Calendar) -> Date? {

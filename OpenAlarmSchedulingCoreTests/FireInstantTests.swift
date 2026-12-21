@@ -56,14 +56,14 @@ final class FireInstantTests: ActiveOccurrenceTestCase {
         }
     }
 
-    func testStopSilencesBeforeReadingRegistrations() async throws {
+    func testStopReadsRegistrationsOnceBeforeSilencing() async throws {
         for kind in [AlarmKind.repeating, .modified] {
             let o = try await prepare(kind)
             try await ring(o, observed: false)
             let reads = manager.readCount
             let fire = try XCTUnwrap(references.reference(alarmKitID: o.id)?.expectedFireDate)
             try await performStopIntent(o.id)
-            XCTAssertEqual(manager.readsAtLastStop, reads)
+            XCTAssertEqual(manager.readsAtLastStop, reads + 1)
             XCTAssertEqual(LastRingStore.date(for: o.alarm.id, defaults: defaults), fire)
         }
     }
@@ -91,6 +91,17 @@ final class FireInstantTests: ActiveOccurrenceTestCase {
         let snapshot = try persistence.widgetSnapshot(registrations: manager.alarms, now: now)
         XCTAssertEqual(snapshot.rows.first?.state, .on)
         XCTAssertEqual(snapshot.rows.first?.nextOccurrence, next)
+    }
+
+    func testRingAfterEastwardTravelIsProtected() async throws {
+        let o = try await scheduled(.repeating)
+        let now = try XCTUnwrap(guardTime)
+        // The date was calculated in a zone one hour further west.
+        references.record(AlertReference(expectedFireDate: now.addingTimeInterval(3599), ringtoneID: initialSettings.ringtoneID,
+                                         parentAlarmID: o.id), alarmKitID: o.id)
+        let calls = manager.calls
+        try await changeSettings(o)
+        XCTAssertEqual(manager.calls, calls)
     }
 
     func testDeferredChangeRecoveredOnOpen() async throws {

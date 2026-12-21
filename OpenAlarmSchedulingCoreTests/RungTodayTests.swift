@@ -288,6 +288,19 @@ final class RungTodayTests: ActiveOccurrenceTestCase {
         try assertNext(o, days: 0, weekly: true)
     }
 
+    func testOpenDuringStopDoesNotTurnASnoozeIntoARing() async throws {
+        let o = try await today(.kept)
+        try await ring(o)
+        try await snooze(o)
+        try await edit(o, minutes: -10, days: Set(AlarmWeekday.allCases))
+        try await ring(o, observed: false)
+        try await performStopIntent(o.id) {
+            await o.store.handleAppOpened()
+            XCTAssertNotNil(self.manager.requests[o.id])
+        }
+        XCTAssertNil(LastRingStore.date(for: o.id, defaults: defaults))
+    }
+
     func testObservedBackstopDoesNotCount() async throws {
         let o = try await today()
         let backstop = UUID()

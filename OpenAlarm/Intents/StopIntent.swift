@@ -38,6 +38,9 @@ struct StopIntent: LiveActivityIntent {
         var pendingDisarm = persistence.loadPendingDisarmAlarmIDs()
         pendingDisarm.insert(id)
         persistence.savePendingDisarmAlarmIDs(pendingDisarm)
+        // Stop deletes a snooze, and the app can register the weekly alarm right after it.
+        // Read what rings now, without waiting for the main actor.
+        let ringing = (try? AlarmManager.shared.alarms) ?? (try? AlarmManager.shared.alarms) ?? []
         try? AlarmManager.shared.stop(id: id)
 
         // Single model snapshot for both resolution and the unresolved-cancel
@@ -54,7 +57,8 @@ struct StopIntent: LiveActivityIntent {
         )
         if let resolved {
             await AlarmIntentLifecycle.recordRing(
-                id, for: resolved.alarm, alarmManager: AlarmKitScheduler(), isAuxiliary: isAuxiliary
+                id, for: resolved.alarm, alarmManager: AlarmKitScheduler(),
+                registrations: ringing.map(AlarmKitScheduler.snapshot), isAuxiliary: isAuxiliary
             )
             let parentID = resolved.alarm.id
             let previous = BackstopSlotStore.backstopID(forParent: parentID)
