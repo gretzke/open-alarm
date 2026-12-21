@@ -107,7 +107,7 @@ If the model, settings or session change during a successful Stop write, the app
 - R-7.8. The global switch disables checks in global, nap and custom settings. An open check continues until confirmation or completion of the next tasks with checks disabled.
 - R-7.9. Edits and overrides follow Rule 1. Deletion ends the session. A late initial backup write follows R-3.3. After an initial or grace write, the store cancels a separate backup if the saved session no longer owns it. The store retries cancellation of a separate backup once. If removal remains unconfirmed and the parent’s backstop slot is empty, the store saves the ID there for the next sweep or deletion. During a check the list shows an armed one-time edit as on at its new time, including for delete-after-use alarms. The row stays locked. If an editor that was already open converts the armed time to weekly days, the check ends before the new weekly schedule takes effect.
 - R-7.10. A launch prompt can request notification permission when an alarm requires it.
-- R-7.11. Loading removes sessions for deleted alarms. On app open the store processes pending tasks first. If checks are disabled and the deadline is more than 15 minutes past, it recovers a leftover session under Rule 1.
+- R-7.11. Loading removes sessions for deleted alarms. After the 15 minute delivery window, opening ends a leftover session even if checks remain enabled. The store requires a successful read and preserves running alarms and pending tasks. An old tap cannot show the expired check.
 
 ## 8. Challenge protection
 
@@ -171,7 +171,7 @@ Accepted requests use the store’s enable path. Skip requires repeat days and n
 ## 13. Startup and diagnostics
 
 - R-13.1. Startup loads settings, alarms and sessions. For builds 114 through 116 it marks a matching future fixed reference as a snooze if the count is positive. If the launch read fails, migration waits for the first successful read. It excludes naps, check backups, planned bridge dates and bridges more than an hour ahead. It clears an orphaned challenge state if no pending ID resolves to that parent. An existing session then takes precedence over the scheduled state.
-- R-13.2. Opening refreshes permissions and remote state. On launch and open, a successful read lets the store keep the newest scheduled bridge for each date within an override and remove older duplicates. Ringing, snoozed and pending bridges are excluded. The store drops a duplicate ID only after confirming removal. The store processes pending confirmations and challenges, recovers eligible old checks and syncs the nap activity.
+- R-13.2. Opening refreshes permissions and remote state. On launch and open, a successful read lets the store keep the newest scheduled bridge for each date within an override and remove older duplicates. Ringing, snoozed and pending bridges are excluded. The store drops a duplicate ID only after confirming removal. The store recovers expired checks before showing confirmations. With permission and a successful read it repairs missing enabled weekly alarms and applies deferred changes. It leaves existing registrations alone unless a change is pending. A pending Stop restores a missing weekly registration. Opening during a suspended Stop write can submit the same weekly ID twice. Overrides, checks, snoozes, pauses, one-time alarms, naps and try-outs are excluded. The store syncs the nap activity.
 - R-13.3. Pending or stored challenges take priority over checks, even on a failed read. With a successful read, the store repairs an orphaned check state and inspects bridges or the parent registration. Without a registration the phase is idle.
 - R-13.4. Creating, updating and enabling require AlarmKit authorization. Notification permission controls local check notifications.
 - R-13.5. The diagnostics export includes hidden alarms, IDs, dates, triggers, recurrence and delete-after-use flags. It excludes names, tasks and ringtones.
@@ -194,7 +194,6 @@ Accepted requests use the store’s enable path. Skip requires repeat days and n
 ## Known limitations
 
 - Item 4. A grace-period write that finishes after confirmation can leave an extra backup or replace a weekly alarm.
-- Item 6. A failed volume change can leave the alarm unregistered until another successful change.
-- Item 13. If the backup disappears while the device is off, opening after the deadline can leave a repeating alarm without a registration.
+- Item 6. A failed volume change can leave the alarm unregistered until the next open or successful change.
 - D-3. The alarm write lock covers the app process. It cannot coordinate separate processes.
 - D-9. There is no fallback recovery notification.

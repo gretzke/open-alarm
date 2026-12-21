@@ -453,12 +453,15 @@ extension FinishedWakeCheckSessionTests {
         XCTAssertEqual(manager.calls, calls)
     }
 
-    func testPreserveCheckEnabledByCustomSettings() async throws {
+    func testRecoverExpiredCheckEnabledByCustomSettings() async throws {
         let o = try await storedBackup()
         var alarm = try XCTUnwrap(persistence.loadUserAlarms().first)
         alarm.settingsMode = .custom(initialSettings)
         persistence.saveUserAlarms([alarm])
-        try await assertOpenKeepsCheck(o)
+        let store = launchStore()
+        await store.handleAppOpened()
+        XCTAssertNil(store.wakeCheckSessions[o.id])
+        checkPrimary(alarm, "Expired custom check")
     }
 
     func testPreserveFutureDeadline() async throws {

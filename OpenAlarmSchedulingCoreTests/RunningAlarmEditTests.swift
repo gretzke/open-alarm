@@ -130,9 +130,14 @@ final class RunningAlarmEditTests: ActiveOccurrenceTestCase {
         try manager.cancel(id: o.id)
         let reopened = launchStore()
         await reopened.handleAppOpened()
-        XCTExpectFailure("Item 13. A missed backup deadline leaves no weekly alarm after reopening.") {
-            assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
-        }
+        assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+        XCTAssertNil(reopened.wakeCheckSessions[o.id])
+        persistence.savePendingWakeUpCheckShowConfirmUIIDs([o.id])
+        await reopened.handleAppOpened()
+        XCTAssertNil(reopened.wakeUpCheckConfirmationPresentation)
+        try await reopened.setAlarmEnabled(o.alarm, enabled: false, skipNext: false)
+        await reopened.handleAppOpened()
+        XCTAssertTrue(manager.requests.isEmpty)
     }
 
     func testSettingsNearNextRingAfterFailedSnooze() async throws {

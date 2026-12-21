@@ -312,7 +312,7 @@ extension StopWithoutAppTests {
         }
     }
 
-    func testVisibleChallengePreservesToneWithOneWrite() async throws {
+    func testVisibleChallengePreservesToneDuringOpenRepair() async throws {
         tasks = true
         shuffle = true
         let o = try await readyToStop()
@@ -326,8 +326,13 @@ extension StopWithoutAppTests {
         }
         let start = manager.calls.count
         try await performStopIntent(o.id)
-        XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .schedule(o.id) }.count, 1)
+        // Open sees the empty ID before Stop's write lands. Both writes target the same weekly slot.
+        XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .schedule(o.id) }.count, 2)
+        assertWeekly(o.alarm, "concurrent open", backstop: try backstop(for: o.id))
         assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings, tone: tone)
+        let calls = manager.calls
+        await activeStore?.handleAppOpened()
+        XCTAssertEqual(manager.calls, calls)
     }
 
     func testOlderOverrideSavePreservesOpenChallengePhase() async throws {

@@ -155,15 +155,11 @@ final class TodoVerificationTests: ActiveOccurrenceTestCase {
             checkPrimary(alarm, "Failed slider step")
         }
         await store.handleAppOpened()
-        XCTExpectFailure("Item 6. A failed volume change leaves the weekly alarm unregistered.") {
-            checkPrimary(alarm, "Reopen")
-        }
+        checkPrimary(alarm, "Reopen")
         let relaunched = launchStore()
         await relaunched.handleAppOpened()
         XCTAssertEqual(relaunched.alarms.first?.isEnabled, true)
-        XCTExpectFailure("Item 6. A failed volume change leaves the weekly alarm unregistered.") {
-            checkPrimary(alarm, "Relaunch")
-        }
+        checkPrimary(alarm, "Relaunch")
         await volumeStep(relaunched)
         checkPrimary(alarm, "Next slider step")
         guard case .primary(_, _, let settings, _, _) = manager.requests[alarm.id] else {

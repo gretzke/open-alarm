@@ -363,33 +363,49 @@ final class AlarmStore: ObservableObject {
         load()
         let registrationsKnown = await refreshRemoteState()
         loadWakeCheckSessionsFromPersistence()
-        // Stop may have cancelled the old weekly slot and failed both writes.
-        let pending = persistence.loadPendingDisarmAlarmIDs()
-        for alarm in alarms where alarm.isEnabled && alarm.isRepeating && alarm.changedWhileRunning
-            && alarm.activeOverride == nil && wakeCheckSessions[alarm.id] == nil && pending.contains(alarm.id) {
-            guard (try? alarmManager.alarms.contains { $0.id == alarm.id }) == false else { continue }
-            await AlarmIntentLifecycle.restoreRegularRing(
-                parentID: alarm.id, intentID: alarm.id, persistence: persistence,
-                alarmManager: alarmManager, defaults: defaults
-            )
-            load()
-        }
+        await recoverFinishedWakeChecks()
+        await repairWeeklyRegistrations()
         rebuildRuntimePhases(repairBridges: true)
         sweepStaleBackstops(registrationsKnown: registrationsKnown)
         processPendingWakeCheckConfirmations()
         showWakeCheckConfirmationIfNeeded()
         await processPendingDisarmChallenges()
-        await recoverFinishedWakeChecks()
         syncNapLiveActivity()
     }
 
-    // Older versions could leave a finished session in storage. Allow the
-    // existing delivery grace period before recovering a disabled check.
+    private func repairWeeklyRegistrations() async {
+        guard permissionStatus == .authorized else { return }
+        for id in alarms.map(\.id) {
+            // A preceding write can suspend while Stop, Snooze or an edit changes the next alarm.
+            load()
+            guard let index = alarms.firstIndex(where: { $0.id == id }) else { continue }
+            let alarm = alarms[index]
+            guard alarm.isEnabled, alarm.isRepeating, !alarm.isNap, !alarm.isTryOut, !alarm.isPaused,
+                  alarm.activeOverride == nil, persistence.loadWakeCheckSessions()[id] == nil,
+                  alertReferenceStore.reference(alarmKitID: id)?.isPendingSnooze(at: .now) != true,
+                  let entries = try? alarmManager.alarms else { continue }
+            let missing = !entries.contains { $0.id == id }
+            if persistence.loadPendingDisarmAlarmIDs().contains(id) {
+                guard missing else { continue }
+                await AlarmIntentLifecycle.restoreRegularRing(
+                    parentID: id, intentID: id, persistence: persistence, alarmManager: alarmManager, defaults: defaults
+                )
+                load()
+            } else if (missing || alarm.changedWhileRunning) && !isRunning(alarm, registrations: entries) {
+                alarms[index].changedWhileRunning = false
+                alarms[index].snoozeCount = 0
+                saveAlarms()
+                await scheduleAlarm(alarms[index], reason: "open-repair")
+            }
+        }
+    }
+
+    // Allow time for AlarmKit to deliver the backup before ending an expired check.
     private func recoverFinishedWakeChecks() async {
         for (id, session) in wakeCheckSessions {
             guard Date.now.timeIntervalSince(session.deadlineAt) > SchedulingConstants.dueBridgeGraceSeconds,
+                  wakeCheckSessions[id] == session, persistence.loadWakeCheckSessions()[id] == session,
                   let alarm = alarms.first(where: { $0.id == id }),
-                  !resolvedSettingsForAlarm(alarm).wakeUpCheckEnabled,
                   !isRunning(alarm, ignoringSession: true) else { continue }
             runtimePhases[id] = .awaitingWakeCheck
             await confirmWakeUpCheck(for: id)
@@ -465,6 +481,13 @@ final class AlarmStore: ObservableObject {
         _ alarm: UserAlarm, ignoringSession: Bool = false, keepBridge: (UUID) -> Void = { _ in }
     ) -> Bool {
         let snapshot = (try? alarmManager.alarms) ?? (try? alarmManager.alarms)
+        return isRunning(alarm, registrations: snapshot, ignoringSession: ignoringSession, keepBridge: keepBridge)
+    }
+
+    private func isRunning(
+        _ alarm: UserAlarm, registrations snapshot: [ScheduledAlarm]?, ignoringSession: Bool = false,
+        keepBridge: (UUID) -> Void = { _ in }
+    ) -> Bool {
         restoreLegacySnoozeMarks(snapshot)
         // Recover a finished check only after a successful read.
         if ignoringSession && snapshot == nil { return true }
@@ -2498,6 +2521,9 @@ final class AlarmStore: ObservableObject {
             persistence.savePendingWakeUpCheckShowConfirmUIIDs(updated)
             return
         }
+
+        // Remote updates and notification taps can arrive before open recovery.
+        guard Date.now.timeIntervalSince(session.deadlineAt) <= SchedulingConstants.dueBridgeGraceSeconds else { return }
 
         // Only show confirmation UI after the check delay has passed
         if session.checkAt > .now {

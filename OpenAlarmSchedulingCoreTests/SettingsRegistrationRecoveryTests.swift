@@ -116,9 +116,8 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         let occurrence = try await prepare(.repeating)
         try await failSnooze(occurrence)
         await occurrence.store.handleAppOpened()
-        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 1)
-        XCTAssertNil(references.reference(alarmKitID: occurrence.id))
-        try await checkRecovery(occurrence)
+        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 0)
+        assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm), settings: initialSettings)
     }
 
     func testFailedSettingsAfterFailedSnoozeNearNextAlarm() async throws {
@@ -128,7 +127,7 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         let occurrence = try await prepare(.repeating, age: -yesterday.timeIntervalSinceNow)
         try await failSnooze(occurrence)
         await occurrence.store.handleAppOpened()
-        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 1)
+        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 0)
         let id = occurrence.id
         manager.failScheduleID = id
         let start = manager.calls.count
@@ -182,8 +181,8 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         try makeDue(occurrence.id)
         try manager.cancel(id: occurrence.id)
         await occurrence.store.handleAppOpened()
-        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 1)
-        try await checkRecovery(occurrence)
+        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 0)
+        assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm), settings: initialSettings)
     }
 }
 
@@ -193,7 +192,7 @@ extension SettingsRegistrationRecoveryTests {
             let o = try await prepare(kind)
             try await failSnooze(o)
             await o.store.handleAppOpened()
-            XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, 1)
+            XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, kind == .repeating ? 0 : 1)
             try await changeSettings(o)
             let expected = kind == .nap ? 1 : 0
             XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, expected)
