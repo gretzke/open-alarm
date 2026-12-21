@@ -47,6 +47,12 @@ final class FinishAlarmManager: AlarmManagerScheduling {
         failRead = false
     }
 
+    func expireUnansweredOneShot(_ id: UUID) {
+        precondition(alerting.contains(id))
+        alerting.remove(id)
+        requests[id] = nil
+    }
+
     func schedule(id: UUID, configuration: AlarmSchedulingRequest) async throws {
         calls.append(.schedule(id))
         if failAllSchedules || id == failScheduleID {
@@ -229,7 +235,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         let kind: AlarmKind
         let alarm: UserAlarm
         let store: AlarmStore
-        var id: UUID { alarm.activeOverride?.bridgeAlarmIDs.first ?? alarm.id }
+        var bridgeIndex = 0
+        var id: UUID { alarm.activeOverride?.bridgeAlarmIDs[bridgeIndex] ?? alarm.id }
     }
 
     var references: AlertReferenceStore { AlertReferenceStore(defaults: defaults) }
@@ -243,7 +250,9 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         return settings
     }
 
-    func prepare(_ kind: AlarmKind, age: TimeInterval = 60, napDefaults: Bool = false) async throws -> Occurrence {
+    func prepare(
+        _ kind: AlarmKind, age: TimeInterval = 60, napDefaults: Bool = false, overrideKind: OverrideKind = .modifyNext
+    ) async throws -> Occurrence {
         manager.resetRegistrations()
         defaults.removePersistentDomain(forName: suite)
         let settings = initialSettings
@@ -269,12 +278,20 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
 
         if kind == .modified {
             let ids = (0..<SchedulingConstants.bridgeWindowSize).map { _ in UUID() }
-            let canonical = due.addingTimeInterval(alarm.minute == 0 ? 60 : -60)
-            alarm.trigger = .time(hour: alarm.hour, minute: calendar.component(.minute, from: canonical))
-            alarm.activeOverride = OverrideState(
-                kind: .modifyNext, bridgeAlarmIDs: ids, restoreAnchorDate: max(due, canonical)
-            )
-            alarm.nextTriggerOverrideDate = due
+            let canonical: Date
+            let anchor: Date
+            switch overrideKind {
+            case .modifyNext:
+                canonical = due.addingTimeInterval(alarm.minute == 0 ? 60 : -60)
+                alarm.trigger = .time(hour: alarm.hour, minute: calendar.component(.minute, from: canonical))
+                alarm.nextTriggerOverrideDate = due
+                anchor = max(due, canonical)
+            case .skipNext:
+                canonical = due
+                alarm.isEnabled = false
+                anchor = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: due))
+            }
+            alarm.activeOverride = OverrideState(kind: overrideKind, bridgeAlarmIDs: ids, restoreAnchorDate: anchor)
             for (day, id) in ids.enumerated() {
                 let date = day == 0 ? due : try XCTUnwrap(calendar.date(byAdding: .day, value: day, to: canonical))
                 try await register(alarm, id: id, date: date, schedule: .fixed(date), settings: settings)
@@ -373,25 +390,39 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         return date
     }
 
-    @discardableResult
-    func stopForTasks(_ occurrence: Occurrence, show: Bool = true) async throws -> UUID {
-        let id = occurrence.id
-        XCTAssertTrue(manager.alerting.contains(id))
-        persistence.savePendingDisarmAlarmIDs([id])
-        try manager.stop(id: id)
+    // Mirror the resolved path in StopIntent.perform up to the app notification.
+    // Backstops pass the parent ID, even though a different registration is ringing.
+    func performStopIntent(_ id: UUID) async throws {
+        var pending = persistence.loadPendingDisarmAlarmIDs()
+        pending.insert(id)
+        persistence.savePendingDisarmAlarmIDs(pending)
+        try? manager.stop(id: id)
         let resolved = try XCTUnwrap(AlarmIntentLifecycle.resolveParentAlarm(
             for: id, in: persistence.loadUserAlarms(), persistence: persistence, alertReferenceStore: references
         ))
-        await AlarmIntentLifecycle.scheduleDisarmBackstop(
-            for: resolved.alarm, settings: resolved.settings, replacing: nil, intentID: id,
-            persistence: persistence, alarmManager: manager, defaults: defaults
-        )
-        let slot = try XCTUnwrap(BackstopSlotStore.backstopID(forParent: resolved.alarm.id, defaults: defaults))
+        let parentID = resolved.alarm.id
+        let previous = BackstopSlotStore.backstopID(forParent: parentID, defaults: defaults)
+        if !persistence.effectiveTasks(from: resolved.settings).isEmpty || resolved.settings.wakeUpCheckEnabled {
+            await AlarmIntentLifecycle.scheduleDisarmBackstop(
+                for: resolved.alarm, settings: resolved.settings, replacing: previous, intentID: id,
+                persistence: persistence, alarmManager: manager, defaults: defaults
+            )
+        } else if let slot = BackstopSlotStore.clear(forParent: parentID, defaults: defaults) {
+            try? manager.stop(id: slot)
+            try? manager.cancel(id: slot)
+        }
+    }
+
+    @discardableResult
+    func stopForTasks(_ occurrence: Occurrence, show: Bool = true) async throws -> UUID {
+        XCTAssertTrue(manager.alerting.contains(occurrence.id))
+        try await performStopIntent(occurrence.id)
+        let slot = try XCTUnwrap(BackstopSlotStore.backstopID(forParent: occurrence.alarm.id, defaults: defaults))
         guard case .forceClose(let parent, let date, _, _) = manager.requests[slot] else {
             XCTFail("Missing disarm backstop")
             return slot
         }
-        XCTAssertEqual(parent.id, resolved.alarm.id)
+        XCTAssertEqual(parent.id, occurrence.alarm.id)
         XCTAssertEqual(date, references.reference(alarmKitID: parent.id)?.expectedFireDate)
         if show {
             await occurrence.store.handleAppOpened()
