@@ -1092,7 +1092,7 @@ final class AlarmStore: ObservableObject {
 
         if runtimePhases[alarmID] == nil { runtimePhases[alarmID] = .awaitingWakeCheck }
         await process(event: .wakeCheckConfirmed(modifiedDuringSession: alarm.changedWhileRunning), for: alarmID)
-        await refreshRemainingRings(for: alarmID)
+        await restoreExhaustedOverride(for: alarmID)
     }
 
     /// Tracks which alarm IDs have already received a notification-tap grace
@@ -1334,7 +1334,7 @@ final class AlarmStore: ObservableObject {
             )
         }
 
-        await refreshRemainingRings(for: alarmID)
+        await restoreExhaustedOverride(for: alarmID)
 
         // Revoke any backstop slot survivor. The manager's own registration was
         // already stopped by complete(), so anything in the slot here is a LATE
@@ -1564,10 +1564,11 @@ final class AlarmStore: ObservableObject {
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
         var current = alarms[index]
         guard !current.isFullyDisabled, !current.isPaused else { return }
-        let running = isRunning(current)
-        if running && !current.hasArmedEdit {
-            if current.isRepeating && current.activeOverride == nil && !current.changedWhileRunning
-                && wakeCheckSessions[current.id] == nil {
+        var retained = [UUID]()
+        let running = isRunning(current) { retained.append($0) }
+        let rebuild = current.activeOverride != nil && current.isRepeating && !current.changedWhileRunning
+        if running && !rebuild && !current.hasArmedEdit {
+            if current.isRepeating && !current.changedWhileRunning && wakeCheckSessions[current.id] == nil {
                 alarms[index].changedWhileRunning = true
                 saveAlarms()
             }
@@ -1575,42 +1576,31 @@ final class AlarmStore: ObservableObject {
         }
         let bridges = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
             .union(current.activeOverride?.bridgeAlarmIDs ?? [])
-        cancelReplacedBridges(bridges)
-        if current.changedWhileRunning || !current.isRepeating {
-            current.activeOverride = nil
-            current.nextTriggerOverrideDate = nil
+        cancelReplacedBridges(bridges.subtracting(retained))
+        if !running {
+            current.changedWhileRunning = false
+            if !current.isNap { current.snoozeCount = 0 }
         }
-        if !running { current.changedWhileRunning = false }
-        if !current.isNap { current.snoozeCount = 0 }
-        if current != alarms[index] {
-            alarms[index] = current
-            saveAlarms()
-        }
-        let alarm = current
-        if let override = alarm.activeOverride {
+        if rebuild, let override = current.activeOverride {
             let dates = BridgeDateCalculator.rebuiltBridgeDates(
-                hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,
-                override: override, nextTriggerOverrideDate: alarm.nextTriggerOverrideDate,
+                hour: current.hour, minute: current.minute, repeatDays: current.repeatDays,
+                override: override, nextTriggerOverrideDate: current.nextTriggerOverrideDate,
                 referenceDate: .now
             )
-
-            let newBridgeIDs = (0..<SchedulingConstants.bridgeWindowSize).map { _ in UUID() }
-            var updatedAlarm = alarm
-            updatedAlarm.activeOverride = OverrideState(
-                kind: override.kind,
-                bridgeAlarmIDs: newBridgeIDs,
-                restoreAnchorDate: override.restoreAnchorDate
-            )
-
-            if let index = alarms.firstIndex(where: { $0.id == alarm.id }) {
-                alarms[index] = updatedAlarm
+            let newIDs = dates.map { _ in UUID() }
+            current.activeOverride?.bridgeAlarmIDs = retained + newIDs
+            alarms[index] = current
+            saveAlarms()
+            if !running { runtimePhases[current.id] = .overrideActive(bridgeAlarmIDs: Set(newIDs)) }
+            await scheduleBridges(newIDs, dates: dates, parentID: current.id)
+        } else {
+            current.activeOverride = nil
+            current.nextTriggerOverrideDate = nil
+            if current != alarms[index] {
+                alarms[index] = current
                 saveAlarms()
             }
-
-            runtimePhases[alarm.id] = .overrideActive(bridgeAlarmIDs: Set(newBridgeIDs))
-
-            await scheduleBridges(newBridgeIDs, dates: dates, parentID: alarm.id)
-        } else {
+            let alarm = current
             // Normal reschedule (existing path)
             try? alarmManager.stop(id: alarm.id)
             let replaced = cancelRegistration(id: alarm.id, reason: nil)
@@ -2113,15 +2103,11 @@ final class AlarmStore: ObservableObject {
         }
     }
 
-    private func refreshRemainingRings(for id: UUID) async {
+    private func restoreExhaustedOverride(for id: UUID) async {
         guard case .overrideActive = runtimePhases[id],
               let index = alarms.firstIndex(where: { $0.id == id }),
-              let override = alarms[index].activeOverride else { return }
-        if isExhausted(override) {
-            await restoreOverride(at: index, alarm: alarms[index], override: override)
-        } else {
-            await forceRescheduleAlarm(alarms[index])
-        }
+              let override = alarms[index].activeOverride, isExhausted(override) else { return }
+        await restoreOverride(at: index, alarm: alarms[index], override: override)
     }
 
     private func retireOverride(at index: Int) {

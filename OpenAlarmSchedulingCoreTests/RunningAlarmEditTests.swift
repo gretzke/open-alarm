@@ -280,7 +280,7 @@ extension RunningAlarmEditTests {
                     XCTAssertEqual(Set(manager.requests.keys), [parent])
                     assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings, id: parent)
                 } else {
-                    try assertRebuiltDailyBridges(store, replacing: Set(future), dates: dates)
+                    try assertKeptDailyBridges(store, keeping: Set(future), dates: dates)
                     XCTAssertTrue(try XCTUnwrap(store.alarms.first).isSkippingNext)
                 }
             }

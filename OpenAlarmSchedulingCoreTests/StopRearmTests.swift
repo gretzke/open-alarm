@@ -537,7 +537,7 @@ extension StopWithoutAppTests {
                 assertWeekly(saved, "finished")
                 assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: store.defaultSharedSettings)
             } else {
-                try assertRebuiltDailyBridges(reopened, replacing: ids, dates: dates)
+                try assertKeptDailyBridges(reopened, keeping: ids, dates: dates)
             }
         }
     }

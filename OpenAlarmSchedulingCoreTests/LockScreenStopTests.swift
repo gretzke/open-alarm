@@ -221,4 +221,27 @@ extension StopWithoutAppTests {
         XCTAssertNil(store.disarmPresentation)
         XCTAssertFalse(persistence.loadPendingDisarmAlarmIDs().contains(o.id))
     }
+
+    func testLockedBridgeSettingsBeforeStopAndNoRewriteAtFinish() async throws {
+        for snoozed in [true, false] {
+            let o = try await prepare(.modified)
+            try await ring(o, observed: false)
+            if snoozed { try await snooze(o, observed: false) }
+            let before = manager.calls.count
+            try await changeSettings(o)
+            XCTAssertFalse(manager.calls.dropFirst(before).contains(.cancel(o.id)))
+            let ids = Set(manager.requests.keys).subtracting([o.id])
+            XCTAssertFalse(ids.isEmpty)
+            for id in ids {
+                let date = try XCTUnwrap(references.reference(alarmKitID: id)).expectedFireDate
+                assertRegistration(o, schedule: .fixed(date), settings: effectiveDefaults(o), id: id)
+            }
+            if snoozed { try await ring(o, observed: false) }
+            try await performStopIntent(o.id)
+            XCTAssertEqual(Set(manager.requests.keys).subtracting([try backstop(for: o.alarm.id)]), ids)
+            let store = await openChallenge(o.alarm.id)
+            await store.completeDisarmChallenge(for: o.alarm.id)
+            XCTAssertEqual(Set(manager.requests.keys), ids)
+        }
+    }
 }

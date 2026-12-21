@@ -20,10 +20,16 @@ final class SettingsChangeDuringRepeatingRingTests: ActiveOccurrenceTestCase {
                 schedule = .runtimeSchedule(for: alarm)
             }
             try await checkPreserved(occurrence, schedule: schedule, change: change, alerting: !snoozed)
-            XCTAssertEqual(occurrence.store.alarms.first?.activeOverride, alarm.activeOverride)
-            XCTAssertEqual(persistence.loadUserAlarms().first?.activeOverride, alarm.activeOverride)
-            if let bridges = alarm.activeOverride?.bridgeAlarmIDs {
-                XCTAssertEqual(Set(manager.requests.keys), Set(bridges))
+            let updated = occurrence.store.alarms.first?.activeOverride
+            XCTAssertEqual(persistence.loadUserAlarms().first?.activeOverride, updated)
+            if let original = alarm.activeOverride {
+                let ids = try XCTUnwrap(updated).bridgeAlarmIDs
+                XCTAssertEqual(ids.first, occurrence.id)
+                XCTAssertEqual(ids.count, SchedulingConstants.bridgeWindowSize + 1)
+                XCTAssertTrue(Set(ids).isDisjoint(with: original.bridgeAlarmIDs.dropFirst()))
+                XCTAssertEqual(Set(manager.requests.keys), Set(ids))
+            } else {
+                XCTAssertNil(updated)
             }
             // Completion checks the surviving bridges before and after the restore.
             try await finish(occurrence)

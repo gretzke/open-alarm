@@ -82,29 +82,20 @@ final class SettingsBridgeRebuildTests: ActiveOccurrenceTestCase {
             XCTAssertNotNil(store.wakeCheckSessions[alarm.id])
             if !duringCheck { await store.confirmWakeUpCheck(for: alarm.id) }
         }
-        if failed || duringCheck {
-            XCTAssertEqual(Set(manager.requests.keys).subtracting([alarm.id]), Set(ids.dropFirst()))
-        } else {
-            let replaced = try XCTUnwrap(store.alarms.first?.activeOverride).bridgeAlarmIDs
-            XCTAssertTrue(Set(ids).isDisjoint(with: replaced))
-            XCTAssertEqual(Set(manager.requests.keys), Set(replaced))
-            XCTAssertEqual(try bridgeDates(Set(replaced)), regular)
-        }
+        XCTAssertEqual(Set(manager.requests.keys).subtracting([alarm.id]), Set(ids.dropFirst()))
+        XCTAssertEqual(try bridgeDates(Set(ids.dropFirst())), Array(regular.dropLast()))
         XCTAssertLessThan(Date.now, anchor)
         try await changeSettings(occurrence)
         let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
-        var rebuilt = try XCTUnwrap(saved.activeOverride)
+        let rebuilt = try XCTUnwrap(saved.activeOverride)
         XCTAssertEqual(saved.nextTriggerOverrideDate, modified)
         XCTAssertEqual(rebuilt.restoreAnchorDate, anchor)
         if duringCheck {
-            XCTAssertEqual(rebuilt.bridgeAlarmIDs, ids)
-            XCTAssertEqual(Set(manager.requests.keys).subtracting([alarm.id]), Set(ids.dropFirst()))
-            for (id, date) in zip(ids.dropFirst(), regular) {
-                assertRegistration(occurrence, schedule: .fixed(date), settings: initialSettings, id: id)
-            }
+            XCTAssertTrue(Set(rebuilt.bridgeAlarmIDs).isDisjoint(with: ids))
+            XCTAssertEqual(Set(manager.requests.keys).subtracting([alarm.id]), Set(rebuilt.bridgeAlarmIDs))
             guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Missing backup") }
             await store.confirmWakeUpCheck(for: alarm.id)
-            rebuilt = try XCTUnwrap(store.alarms.first?.activeOverride)
+            XCTAssertEqual(store.alarms.first?.activeOverride, rebuilt)
         }
         XCTAssertTrue(Set(ids).isDisjoint(with: rebuilt.bridgeAlarmIDs))
         XCTAssertEqual(rebuilt.bridgeAlarmIDs.count, regular.count)

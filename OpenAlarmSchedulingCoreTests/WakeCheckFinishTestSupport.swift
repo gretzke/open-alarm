@@ -539,22 +539,18 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
     }
 
     @discardableResult
-    func assertRebuiltDailyBridges(_ store: AlarmStore, replacing old: Set<UUID>, dates: [Date]) throws -> Set<UUID> {
+    func assertKeptDailyBridges(_ store: AlarmStore, keeping ids: Set<UUID>, dates: [Date]) throws -> Set<UUID> {
         let alarm = try XCTUnwrap(store.alarms.first)
-        let ids = try XCTUnwrap(alarm.activeOverride).bridgeAlarmIDs
-        XCTAssertTrue(old.isDisjoint(with: ids))
-        XCTAssertEqual(Set(manager.requests.keys), Set(ids))
-        XCTAssertEqual(ids.count, SchedulingConstants.bridgeWindowSize)
-        var expected = dates
-        if expected.count == SchedulingConstants.bridgeWindowSize - 1 {
-            expected.append(try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: XCTUnwrap(dates.last))))
-        }
-        XCTAssertEqual(try bridgeDates(Set(ids)), expected)
+        let model = Set(try XCTUnwrap(alarm.activeOverride).bridgeAlarmIDs)
+        XCTAssertTrue(ids.isSubset(of: model))
+        XCTAssertEqual(Set(manager.requests.keys), ids)
+        XCTAssertEqual(try bridgeDates(ids), dates)
         let o = Occurrence(kind: .modified, alarm: alarm, store: store)
-        for (id, date) in zip(ids, expected) {
+        for id in ids {
+            let date = try XCTUnwrap(references.reference(alarmKitID: id)).expectedFireDate
             assertRegistration(o, schedule: .fixed(date), settings: store.defaultSharedSettings, id: id)
         }
-        return Set(ids)
+        return ids
     }
 
     func finish(_ occurrence: Occurrence, cycle: Int = 1) async throws {
@@ -573,8 +569,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             .resolvedSharedSettings(defaults: effectiveDefaults(occurrence))
         // The next repeating registration can update the reference while tasks are visible.
         let tone = try XCTUnwrap(references.reference(alarmKitID: occurrence.id)?.ringtoneID)
-        let bridges = Set(occurrence.alarm.activeOverride?.bridgeAlarmIDs ?? [])
-        let remainingDates = try bridgeDates(bridges.subtracting([occurrence.id]))
+        let bridges = Set(store.alarms.first { $0.id == parent }?.activeOverride?.bridgeAlarmIDs ?? []).subtracting([occurrence.id])
+        let remainingDates = try bridgeDates(bridges)
         await store.completeDisarmChallenge(for: parent)
         XCTAssertNil(manager.requests[slot])
         XCTAssertNil(BackstopSlotStore.backstopID(forParent: parent, defaults: defaults))
@@ -590,7 +586,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             await store.confirmWakeUpCheck(for: parent)
         }
         if !bridges.isEmpty {
-            try assertRebuiltDailyBridges(store, replacing: bridges, dates: remainingDates)
+            try assertKeptDailyBridges(store, keeping: bridges, dates: remainingDates)
             await store.handleAppOpened()
             XCTAssertNil(store.alarms.first?.activeOverride)
             XCTAssertEqual(Set(manager.requests.keys), [parent])
@@ -695,8 +691,10 @@ extension ActiveOccurrenceTestCase {
         let reference = try XCTUnwrap(references.reference(alarmKitID: id))
         let start = manager.calls.count
         try await changeSettings(occurrence, change)
-        XCTAssertEqual(Array(manager.calls.dropFirst(start)), [], "Settings replaced the active registration",
-                       file: file, line: line)
+        let writes = manager.calls.dropFirst(start)
+        XCTAssertFalse(writes.contains(.stop(id)) || writes.contains(.cancel(id)) || writes.contains(.schedule(id)),
+                       "Settings replaced the active registration", file: file, line: line)
+        if occurrence.alarm.activeOverride == nil { XCTAssertTrue(writes.isEmpty, file: file, line: line) }
         XCTAssertEqual(manager.alerting.contains(id), alerting, "Ring state changed", file: file, line: line)
         XCTAssertEqual(references.reference(alarmKitID: id), reference, file: file, line: line)
         assertRegistration(occurrence, schedule: schedule, settings: registeredWith ?? initialSettings,

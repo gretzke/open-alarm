@@ -101,12 +101,12 @@ final class ActiveOccurrenceBaselineTests: ActiveOccurrenceTestCase {
                 let updated = try XCTUnwrap(store.alarms.first?.activeOverride)
                 XCTAssertEqual(updated.restoreAnchorDate, original.restoreAnchorDate)
                 XCTAssertEqual(updated.bridgeAlarmIDs.count, SchedulingConstants.bridgeWindowSize)
-                XCTAssertEqual(updated, original)
-                XCTAssertEqual(manager.calls.count, start)
+                XCTAssertTrue(Set(updated.bridgeAlarmIDs).isDisjoint(with: original.bridgeAlarmIDs))
+                XCTAssertFalse(manager.calls.dropFirst(start).contains(.cancel(occurrence.id)))
                 XCTAssertNil(manager.requests[occurrence.id])
-                for id in original.bridgeAlarmIDs.dropFirst() {
+                for id in updated.bridgeAlarmIDs {
                     let fire = try XCTUnwrap(references.reference(alarmKitID: id)?.expectedFireDate)
-                    assertRegistration(occurrence, schedule: .fixed(fire), settings: initialSettings, id: id)
+                    assertRegistration(occurrence, schedule: .fixed(fire), settings: effectiveDefaults(occurrence), id: id)
                 }
                 XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), [occurrence.id])
                 XCTAssertEqual(store.disarmPresentation?.id, shown ? parent : nil)

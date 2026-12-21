@@ -188,7 +188,7 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         await o.store.completeDisarmChallenge(for: o.id)
         XCTAssertNil(o.store.wakeCheckSessions[o.id])
         XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
-        let rebuilt = try assertRebuiltDailyBridges(o.store, replacing: bridges, dates: dates)
+        let rebuilt = try assertKeptDailyBridges(o.store, keeping: bridges, dates: dates)
         await o.store.handleAppOpened()
         XCTAssertEqual(o.store.runtimePhases[o.id], .overrideActive(bridgeAlarmIDs: rebuilt))
     }
@@ -214,7 +214,7 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         var modified = try XCTUnwrap(store.alarms.first)
         let bridges = try XCTUnwrap(modified.activeOverride?.bridgeAlarmIDs)
         XCTAssertEqual(bridges.count, SchedulingConstants.bridgeWindowSize)
-        // Advance the simulated first occurrence before rebuilding the rest of the window.
+        // Advance the simulated first occurrence and keep the rest of the window.
         let firstID = try XCTUnwrap(bridges.first)
         try makeDue(firstID)
         modified.nextTriggerOverrideDate = try XCTUnwrap(references.reference(alarmKitID: firstID)).expectedFireDate
@@ -230,7 +230,7 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         await store.completeDisarmChallenge(for: alarm.id)
         XCTAssertNil(persistence.loadWakeCheckSessions()[alarm.id])
         XCTAssertNil(manager.requests[alarm.id])
-        try assertRebuiltDailyBridges(store, replacing: Set(bridges), dates: dates)
+        try assertKeptDailyBridges(store, keeping: Set(bridges.dropFirst()), dates: dates)
     }
 
     func testConfirmationCancelsBackupBeforeRemovingSession() async throws {
@@ -313,7 +313,7 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         try await stopBackup(o)
         await o.store.completeDisarmChallenge(for: o.id)
         XCTAssertEqual(o.store.alarms.first?.isSkippingNext, true)
-        let rebuilt = try assertRebuiltDailyBridges(o.store, replacing: Set(bridges), dates: dates)
+        let rebuilt = try assertKeptDailyBridges(o.store, keeping: Set(bridges), dates: dates)
         await o.store.handleAppOpened()
         XCTAssertEqual(o.store.runtimePhases[o.id], .overrideActive(bridgeAlarmIDs: rebuilt))
         XCTAssertEqual(Set(manager.requests.keys), rebuilt)
@@ -417,13 +417,12 @@ extension FinishedWakeCheckSessionTests {
         let dates = try bridgeDates(bridges)
         let calls = manager.calls.count
         let store = try await openWithFinishedCheck(o)
-        let rebuilt = try assertRebuiltDailyBridges(store, replacing: bridges, dates: dates)
+        let rebuilt = try assertKeptDailyBridges(store, keeping: bridges, dates: dates)
         XCTAssertEqual(store.runtimePhases[o.id], .overrideActive(bridgeAlarmIDs: rebuilt))
         let writes = manager.calls.dropFirst(calls)
         XCTAssertEqual(Array(writes.prefix(2)), [.stop(o.id), .cancel(o.id)])
-        XCTAssertEqual(writes.count, 2 + bridges.count * 2 + rebuilt.count)
-        for id in bridges { XCTAssertTrue(writes.contains(.stop(id)) && writes.contains(.cancel(id))) }
-        for id in rebuilt { XCTAssertTrue(writes.contains(.schedule(id))) }
+        XCTAssertEqual(writes.count, 2)
+        XCTAssertEqual(bridges, rebuilt)
         try await checkNextEdit(store)
     }
 
