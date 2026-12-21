@@ -25,6 +25,8 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var retainStoppedID: UUID?
     var beforeWrite: (@MainActor (UUID) async throws -> Void)?
     var failRead = false
+    var failNextSchedule = false
+    var holdNextSchedule = false
     var holdID: UUID?
     var onHold: (() -> Void)?
     var onCancel: ((UUID) -> Void)?
@@ -71,11 +73,13 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     func schedule(id: UUID, configuration: AlarmSchedulingRequest) async throws {
         calls.append(.schedule(id))
-        if failAllSchedules || id == failScheduleID {
+        if failNextSchedule || failAllSchedules || id == failScheduleID {
+            failNextSchedule = false
             onScheduleFailure?(id)
             throw NSError(domain: "FinishTests", code: 43)
         }
-        if id == holdID {
+        if holdNextSchedule || id == holdID {
+            holdNextSchedule = false
             holdID = nil
             await withCheckedContinuation { continuation in
                 held = continuation

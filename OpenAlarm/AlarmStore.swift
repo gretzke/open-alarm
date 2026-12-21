@@ -569,15 +569,7 @@ final class AlarmStore: ObservableObject {
             cancelRegistration(id: alarm.id, reason: "override-after-stop")
         }
 
-        // Schedule bridge alarms
-        guard let parentAlarm = alarms.first(where: { $0.id == alarm.id }) else { return }
-        for (i, bridgeID) in bridgeIDs.enumerated() {
-            await scheduleBridgeAlarm(
-                bridgeID: bridgeID,
-                trigger: .fixed(result.bridgeDates[i]),
-                parentAlarm: parentAlarm
-            )
-        }
+        await scheduleBridges(bridgeIDs, dates: result.bridgeDates, parentID: alarm.id)
     }
 
     func removeNextOccurrenceOverride(_ alarm: UserAlarm) async throws {
@@ -1503,8 +1495,16 @@ final class AlarmStore: ObservableObject {
 
     // Stop and the backup both reuse the parent ID. Completion can claim it
     // during any write, including the write that repairs an earlier race.
-    private func reconcileLateWrite(alarmID id: UUID, reason: String, writeFailed: Bool = false) async {
-        var wanted = wantedRegistration(for: id, previous: nil)
+    private func reconcileLateWrite(
+        alarmID id: UUID, reason: String, writeFailed: Bool = false, written: AlarmSchedulingRequest? = nil
+    ) async {
+        var wanted = wantedRegistration(for: id, previous: written)
+        if let written, wanted?.matchesParentRegistration(written) == true {
+            if case .primary(_, _, _, _, let tone?) = written {
+                persistLastScheduledRingtoneID(tone, for: id)
+            }
+            return
+        }
         var failed = writeFailed
         var unchanged = false
         for _ in 0..<3 {
@@ -1540,10 +1540,6 @@ final class AlarmStore: ObservableObject {
                 LastRingtoneStore.clear(forAlarm: id, defaults: defaults)
             }
         }
-    }
-
-    private func isEnabledOrSkipping(_ id: UUID) -> Bool {
-        alarms.contains { $0.id == id && ($0.isEnabled || $0.isSkippingNext) }
     }
 
     // MARK: - Internal Scheduling (unified code path)
@@ -1591,13 +1587,7 @@ final class AlarmStore: ObservableObject {
 
             runtimePhases[alarm.id] = .overrideActive(bridgeAlarmIDs: Set(newBridgeIDs))
 
-            for (i, bridgeID) in newBridgeIDs.enumerated() {
-                await scheduleBridgeAlarm(
-                    bridgeID: bridgeID,
-                    trigger: .fixed(dates[i]),
-                    parentAlarm: updatedAlarm
-                )
-            }
+            await scheduleBridges(newBridgeIDs, dates: dates, parentID: alarm.id)
         } else {
             // Normal reschedule (existing path)
             try? alarmManager.stop(id: alarm.id)
@@ -1621,7 +1611,7 @@ final class AlarmStore: ObservableObject {
                     id: alarm.id, configuration: config, reason: "settings-changed",
                     at: alarm.trigger.diagnosticTime, replaced: replaced
                 )
-                persistLastScheduledRingtoneID(ringtoneID, for: alarm.id)
+                await reconcileLateWrite(alarmID: alarm.id, reason: "settings-changed", written: config)
             } catch {
                 if alertReferenceStore.reference(alarmKitID: alarm.id) == reference {
                     alertReferenceStore.clear(alarmKitID: alarm.id)
@@ -1691,39 +1681,16 @@ final class AlarmStore: ObservableObject {
             ringtoneID: ringtoneID
         )
 
-        do {
-            recordAlertReference(
-                alarmKitID: alarm.id,
-                for: alarm,
-                parentAlarmID: alarm.id,
-                ringtoneID: ringtoneID
-            )
-            try await scheduleParent(
-                id: alarm.id, configuration: config, reason: reason,
-                at: alarm.trigger.diagnosticTime
-            )
-            persistLastScheduledRingtoneID(ringtoneID, for: alarm.id)
-        } catch {
-            guard isEnabledOrSkipping(alarm.id) else { return }
-            Self.logger.warning("Schedule failed for \(alarm.id), retrying: \((error as NSError).domain):\((error as NSError).code)")
+        if !(await writeRegistration(config, id: alarm.id, reason: reason)) {
+            guard wantedRegistration(for: alarm.id, previous: config)?.matchesParentRegistration(config) == true else {
+                await reconcileLateWrite(alarmID: alarm.id, reason: reason, writeFailed: true)
+                return
+            }
             try? alarmManager.stop(id: alarm.id)
             cancelRegistration(id: alarm.id, reason: "schedule-retry")
-            do {
-                recordAlertReference(
-                    alarmKitID: alarm.id,
-                    for: alarm,
-                    parentAlarmID: alarm.id,
-                    ringtoneID: ringtoneID
-                )
-                try await scheduleParent(
-                    id: alarm.id, configuration: config, reason: "schedule-retry",
-                    at: alarm.trigger.diagnosticTime
-                )
-                persistLastScheduledRingtoneID(ringtoneID, for: alarm.id)
-            } catch {
-                Self.logger.error("Retry schedule failed for \(alarm.id): \((error as NSError).domain):\((error as NSError).code)")
-            }
+            guard await writeRegistration(config, id: alarm.id, reason: "schedule-retry") else { return }
         }
+        await reconcileLateWrite(alarmID: alarm.id, reason: reason, written: config)
     }
 
     private func clearOverrideAndRestore(alarmIndex index: Int) async {
@@ -1751,47 +1718,48 @@ final class AlarmStore: ObservableObject {
         await process(event: .overrideRestored(bridgeAlarmIDs: bridgeIDs), for: alarm.id)
     }
 
-    private func scheduleBridgeAlarm(bridgeID: UUID, trigger: AlarmTrigger, parentAlarm: AlarmDefinition) async {
-        guard case .fixed(let date) = trigger else { return }
+    // A bridge ID belongs to one override. A replacement always gets new IDs.
+    private func keepBridge(_ id: UUID, parentID: UUID, reference: AlertReference) -> Bool {
+        if let alarm = alarms.first(where: { $0.id == parentID }),
+           alarm.activeOverride?.bridgeAlarmIDs.contains(id) == true { return true }
+        try? alarmManager.stop(id: id)
+        try? alarmManager.cancel(id: id)
+        if alertReferenceStore.reference(alarmKitID: id) == reference {
+            alertReferenceStore.clear(alarmKitID: id)
+        }
+        return false
+    }
 
-        let currentParent = alarms.first(where: { $0.id == parentAlarm.id }) ?? parentAlarm
-        let ringtoneID = nextRingtoneID(for: currentParent)
-
-        let config = AlarmSchedulingRequest.makeBridgeConfiguration(
-            for: currentParent,
-            bridgeID: bridgeID,
-            schedule: .fixed(date),
-            defaultSharedSettings: resolvedDefaultsForAlarm(currentParent),
-            ringtoneID: ringtoneID
-        )
-
-        do {
-            recordAlertReference(
-                alarmKitID: bridgeID,
-                expectedFireDate: date,
-                ringtoneID: ringtoneID,
-                parentAlarmID: currentParent.id
+    private func scheduleBridges(_ ids: [UUID], dates: [Date], parentID: UUID) async {
+        for (id, date) in zip(ids, dates) {
+            guard let parent = alarms.first(where: { $0.id == parentID }) else { return }
+            let tone = nextRingtoneID(for: parent)
+            let config = AlarmSchedulingRequest.makeBridgeConfiguration(
+                for: parent, bridgeID: id, schedule: .fixed(date),
+                defaultSharedSettings: resolvedDefaultsForAlarm(parent), ringtoneID: tone
             )
-            try await alarmManager.schedule(id: bridgeID, configuration: config)
-            persistLastScheduledRingtoneID(ringtoneID, for: currentParent.id)
-        } catch {
-            Self.logger.warning("Bridge schedule failed for \(bridgeID), retrying: \((error as NSError).domain):\((error as NSError).code)")
-            try? alarmManager.stop(id: bridgeID)
-            try? alarmManager.cancel(id: bridgeID)
-            let reference = recordAlertReference(
-                alarmKitID: bridgeID,
-                expectedFireDate: date,
-                ringtoneID: ringtoneID,
-                parentAlarmID: currentParent.id
-            )
-            do {
-                try await alarmManager.schedule(id: bridgeID, configuration: config)
-                persistLastScheduledRingtoneID(ringtoneID, for: currentParent.id)
-            } catch {
-                if alertReferenceStore.reference(alarmKitID: bridgeID) == reference {
-                    alertReferenceStore.clear(alarmKitID: bridgeID)
+            for attempt in 1...2 {
+                let reference = recordAlertReference(
+                    alarmKitID: id, expectedFireDate: date, ringtoneID: tone, parentAlarmID: parentID
+                )
+                do {
+                    try await alarmManager.schedule(id: id, configuration: config)
+                    guard keepBridge(id, parentID: parentID, reference: reference) else { return }
+                    persistLastScheduledRingtoneID(tone, for: parentID)
+                    break
+                } catch {
+                    guard keepBridge(id, parentID: parentID, reference: reference) else { return }
+                    if attempt == 1 {
+                        Self.logger.warning("Bridge schedule failed for \(id), retrying: \((error as NSError).domain):\((error as NSError).code)")
+                        try? alarmManager.stop(id: id)
+                        try? alarmManager.cancel(id: id)
+                    } else {
+                        if alertReferenceStore.reference(alarmKitID: id) == reference {
+                            alertReferenceStore.clear(alarmKitID: id)
+                        }
+                        Self.logger.error("Bridge retry failed for \(id): \((error as NSError).domain):\((error as NSError).code)")
+                    }
                 }
-                Self.logger.error("Bridge retry failed for \(bridgeID): \((error as NSError).domain):\((error as NSError).code)")
             }
         }
     }

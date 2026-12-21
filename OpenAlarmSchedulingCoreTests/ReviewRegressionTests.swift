@@ -166,3 +166,64 @@ extension ReviewRegressionTests {
         assertRegistration(o, schedule: .runtimeSchedule(for: edited), settings: effectiveDefaults(o), id: edited.id)
     }
 }
+
+extension ReviewRegressionTests {
+    func testOffOrDeleteDuringRegistration() async throws {
+        enum Write: CaseIterable { case bridge, retry, settings, bridgeSettings }
+        for write in Write.allCases {
+            for delete in [false, true] {
+                let o = try await prepare(.repeating, age: -3600)
+                if write == .bridgeSettings { try await changeNext(o, skip: false) }
+                let before = manager.calls.count
+                manager.holdNextSchedule = true
+                manager.failNextSchedule = write == .retry
+                manager.onHold = { [unowned self] in
+                    Task { @MainActor in
+                        defer { self.manager.releaseSchedule() }
+                        do {
+                            let alarm = try XCTUnwrap(o.store.alarms.first)
+                            if delete {
+                                o.store.deleteAlarm(alarm)
+                            } else {
+                                try await o.store.setAlarmEnabled(alarm, enabled: false, skipNext: false)
+                            }
+                        } catch { XCTFail("\(error)") }
+                    }
+                }
+                if write == .settings || write == .bridgeSettings {
+                    try await changeSettings(o)
+                } else {
+                    try await changeNext(o, skip: false)
+                }
+                manager.onHold = nil
+                XCTAssertFalse(manager.holdNextSchedule)
+                XCTAssertTrue(manager.requests.isEmpty, "\(write), delete \(delete)")
+                let scheduled = manager.calls.dropFirst(before).filter { if case .schedule = $0 { true } else { false } }
+                XCTAssertEqual(scheduled.count, write == .retry ? 2 : 1)
+            }
+        }
+    }
+}
+
+extension ReviewRegressionTests {
+    func testNewOverrideReplacesSuspendedRegistration() async throws {
+        for bridge in [true, false] {
+            let o = try await prepare(.repeating, age: -3600)
+            manager.holdNextSchedule = true
+            manager.onHold = { [unowned self] in
+                Task { @MainActor in
+                    defer { self.manager.releaseSchedule() }
+                    do { try await self.changeNext(o, skip: true) } catch { XCTFail("\(error)") }
+                }
+            }
+            if bridge {
+                try await changeNext(o, skip: false)
+            } else {
+                try await changeSettings(o)
+            }
+            manager.onHold = nil
+            XCTAssertTrue(try XCTUnwrap(o.store.alarms.first).isSkippingNext)
+            try assertFutureBridges(o)
+        }
+    }
+}
