@@ -18,6 +18,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var failRead = false
     var holdID: UUID?
     var onHold: (() -> Void)?
+    var onCancel: ((UUID) -> Void)?
     private var held: CheckedContinuation<Void, Never>?
 
     var alarms: [ScheduledAlarm] {
@@ -70,6 +71,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     func cancel(id: UUID) throws {
         calls.append(.cancel(id))
+        onCancel?(id)
         if failCancelIDs.contains(id) { throw NSError(domain: "FinishTests", code: 42) }
         guard requests.removeValue(forKey: id) != nil else { throw CocoaError(.fileNoSuchFile) }
         alerting.remove(id)

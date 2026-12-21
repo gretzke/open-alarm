@@ -338,6 +338,7 @@ final class AlarmStore: ObservableObject {
             }
             guard !inProgress else { continue }
 
+            IntentDiagnostics.log("AlarmStore recovering finished wake check alarm=\(alarmID.uuidString)", defaults: defaults)
             runtimePhases[alarmID] = .awaitingWakeCheck
             await confirmWakeUpCheck(for: alarmID)
         }
@@ -1056,13 +1057,15 @@ final class AlarmStore: ObservableObject {
         }
     }
 
-    private func endWakeCheckSession(for alarmID: UUID, session: WakeCheckSession) {
+    private func endWakeCheckSession(for alarmID: UUID, session: WakeCheckSession, reason: String) {
         // Clean up grace tracking
         var graceApplied = loadGraceAppliedIDs()
         graceApplied.remove(alarmID)
         saveGraceAppliedIDs(graceApplied)
 
         wakeCheckNotificationService.cancelNotification(id: session.notificationID)
+        try? alarmManager.stop(id: alarmID)
+        cancelRegistration(id: alarmID, reason: reason)
 
         wakeCheckSessions.removeValue(forKey: alarmID)
         persistence.saveWakeCheckSessions(wakeCheckSessions)
@@ -1080,9 +1083,7 @@ final class AlarmStore: ObservableObject {
 
     func confirmWakeUpCheck(for alarmID: UUID) async {
         guard let session = wakeCheckSessions[alarmID] else { return }
-        endWakeCheckSession(for: alarmID, session: session)
-        try? alarmManager.stop(id: alarmID)
-        cancelRegistration(id: alarmID, reason: "wake-check-confirmed")
+        endWakeCheckSession(for: alarmID, session: session, reason: "wake-check-confirmed")
 
         // Restore alarm state via state machine
         guard let alarm = alarms.first(where: { $0.id == alarmID }) else { return }
@@ -1306,7 +1307,7 @@ final class AlarmStore: ObservableObject {
         )
         // End the old cycle before any effect can suspend or register the next alarm.
         if result.phase != .awaitingWakeCheck, let session = wakeCheckSessions[alarmID] {
-            endWakeCheckSession(for: alarmID, session: session)
+            endWakeCheckSession(for: alarmID, session: session, reason: "wake-check-tasks-completed")
         }
         await apply(result, to: alarm, reason: event.diagnosticReason)
 

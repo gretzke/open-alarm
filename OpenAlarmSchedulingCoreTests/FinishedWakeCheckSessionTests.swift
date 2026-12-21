@@ -182,6 +182,52 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         XCTAssertEqual(o.store.runtimePhases[o.id], .overrideActive(bridgeAlarmIDs: bridges))
     }
 
+    func testBridgeBeforeDeadlineCancelsBackupAndKeepsRemainingBridges() async throws {
+        let alarm = UserAlarm(
+            trigger: .time(hour: 23, minute: 50), recurrence: .weekly(AlarmWeekday.allCases),
+            deleteAfterUse: false
+        )
+        let store = try await makeStore([alarm])
+        var settings = store.defaultSharedSettings
+        settings.wakeUpCheckDelayMinutes = 30
+        store.updateDefaultSharedSettings(settings)
+        await store.settingsRescheduleTask?.value
+        try await startCheck(store, alarm.id)
+
+        settings.wakeUpCheckEnabled = false
+        store.updateDefaultSharedSettings(settings)
+        await store.settingsRescheduleTask?.value
+        var draft = AlarmDraft(alarm: alarm)
+        draft.time = try XCTUnwrap(Calendar.current.date(bySettingHour: 0, minute: 5, second: 0, of: .now))
+        try await store.updateNextAlarmOccurrence(alarm, with: draft)
+        let modified = try XCTUnwrap(store.alarms.first)
+        let bridges = try XCTUnwrap(modified.activeOverride?.bridgeAlarmIDs)
+        XCTAssertEqual(bridges.count, SchedulingConstants.bridgeWindowSize)
+        let first = Occurrence(kind: .modified, alarm: modified, store: store)
+        try await ring(first, observed: false)
+        try await stopForTasks(first)
+        guard case .wakeCheckBackup(_, let deadline, _, _) = manager.requests[alarm.id] else {
+            return XCTFail("Missing backup before bridge completion")
+        }
+        XCTAssertGreaterThan(deadline, .now)
+        await store.completeDisarmChallenge(for: alarm.id)
+        XCTAssertNil(persistence.loadWakeCheckSessions()[alarm.id])
+        XCTAssertNil(manager.requests[alarm.id])
+        XCTAssertEqual(Set(manager.requests.keys), Set(bridges.dropFirst()))
+    }
+
+    func testConfirmationCancelsBackupBeforeRemovingSession() async throws {
+        let o = try await checking(.repeating)
+        var sessionAtCancel: WakeCheckSession?
+        manager.onCancel = { [unowned self] id in
+            if id == o.id { sessionAtCancel = persistence.loadWakeCheckSessions()[id] }
+        }
+        await o.store.confirmWakeUpCheck(for: o.id)
+        manager.onCancel = nil
+        XCTAssertEqual(sessionAtCancel?.cycle, 1)
+        XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
+    }
+
     func testSessionEndsBeforePrimaryRegistration() async throws {
         let o = try await checkWithDefaultsOff(.repeating)
         persistence.savePendingWakeUpCheckShowConfirmUIIDs([o.id])
@@ -363,6 +409,14 @@ extension FinishedWakeCheckSessionTests {
     func testPreserveAlertingBackup() async throws {
         let o = try await storedBackup()
         manager.alerting.insert(o.id)
+        try await assertOpenKeepsCheck(o)
+    }
+
+    func testPreserveAlertingBridge() async throws {
+        let o = try await checkWithDefaultsOff(.repeating)
+        let bridges = try await modifyNext(o)
+        try setDeadline(o.id)
+        manager.alerting.insert(try XCTUnwrap(bridges.first))
         try await assertOpenKeepsCheck(o)
     }
 
