@@ -222,3 +222,56 @@ extension StopWithoutAppTests {
         }
     }
 }
+
+extension StopWithoutAppTests {
+    func testRound5NearSiblingDuringInitialReadOutage() async throws {
+        let o = try await prepare(.modified, age: 300)
+        // Yesterday's occurrence was moved to five minutes ago. Today's regular one is still ahead.
+        let cal = Calendar.autoupdatingCurrent
+        let now = Date.now
+        let next = try XCTUnwrap(cal.dateInterval(of: .minute, for: now.addingTimeInterval(1200))?.start)
+        let fired = try XCTUnwrap(o.alarm.nextTriggerOverrideDate)
+        var alarm = o.alarm
+        alarm.trigger = .time(hour: cal.component(.hour, from: next), minute: cal.component(.minute, from: next))
+        alarm.activeOverride?.restoreAnchorDate = fired
+        let ids = try XCTUnwrap(alarm.activeOverride?.bridgeAlarmIDs)
+        for (i, id) in ids.dropFirst().enumerated() {
+            let date = try XCTUnwrap(cal.date(byAdding: .day, value: i, to: next))
+            try await register(alarm, id: id, date: date, schedule: .fixed(date), settings: initialSettings)
+        }
+        persistence.saveUserAlarms([alarm])
+        let ringStore = launchStore()
+        let active = Occurrence(kind: .modified, alarm: alarm, store: ringStore)
+        try await ring(active, observed: false)
+        _ = try await snooze(active, observed: false)
+        manager.failRead = true
+        let reopened = launchStore()
+        await reopened.handleAppOpened()
+        try await changeSettings(Occurrence(kind: .modified, alarm: alarm, store: reopened))
+        manager.failRead = false
+        try makeDue(active.id)
+        try await ring(active, observed: false)
+        try await performStopIntent(active.id)
+        XCTAssertEqual(try manager.alarms.filter { $0.schedule == .fixed(next) }.map(\.id), [ids[1]])
+        assertRegistration(active, schedule: .fixed(next), settings: initialSettings, id: ids[1])
+    }
+
+    func testDuplicateKeptAfterBothCancelsFail() async throws {
+        let o = try await prepare(.modified, age: -3600)
+        let oldIDs = Set(try XCTUnwrap(o.alarm.activeOverride).bridgeAlarmIDs)
+        manager.onCancel = { [unowned self] id in manager.failCancelIDs.insert(id) }
+        try await changeSettings(o)
+        manager.onCancel = nil
+        manager.failCancelIDs = []
+        let replacements = Set(manager.requests.keys).subtracting(oldIDs)
+        XCTAssertEqual(replacements.count, oldIDs.count)
+        await o.store.handleAppOpened()
+        let ids = try XCTUnwrap(persistence.loadUserAlarms().first?.activeOverride).bridgeAlarmIDs
+        XCTAssertEqual(Set(manager.requests.keys), Set(ids))
+        XCTAssertEqual(Set(ids), replacements)
+        for id in ids {
+            let date = try XCTUnwrap(references.reference(alarmKitID: id)).expectedFireDate
+            assertRegistration(o, schedule: .fixed(date), settings: effectiveDefaults(o), id: id)
+        }
+    }
+}

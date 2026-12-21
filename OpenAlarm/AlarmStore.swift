@@ -1612,14 +1612,15 @@ final class AlarmStore: ObservableObject {
             if !current.isNap { current.snoozeCount = 0 }
         }
         if rebuild, let override = current.activeOverride {
+            let covered = Set(retained.compactMap { alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate })
             let dates = BridgeDateCalculator.rebuiltBridgeDates(
                 hour: current.hour, minute: current.minute, repeatDays: current.repeatDays,
                 override: override, nextTriggerOverrideDate: current.nextTriggerOverrideDate,
                 referenceDate: .now
-            )
+            ).filter { !covered.contains($0) }
             let previous = override.bridgeAlarmIDs.filter { !retained.contains($0) }
             var slots = dates.map { date in
-                previous.first { alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate == date }
+                previous.last { alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate == date }
             }
             let obsolete = bridges.subtracting(retained + slots.compactMap { $0 })
             for id in obsolete.subtracting(persistence.loadPendingDisarmAlarmIDs()) {
@@ -1645,7 +1646,7 @@ final class AlarmStore: ObservableObject {
                 if written, !claimed, old.map({ cancelAuxiliaryRegistration(id: $0, replacingBridge: true) }) ?? true {
                     slots[position] = id
                 } else if !cancelAuxiliaryRegistration(id: id, replacingBridge: true) {
-                    retained.append(id)
+                    slots.append(id) // Recovery scans in reverse and keeps the newest registration.
                 }
                 alarms[owner].activeOverride?.bridgeAlarmIDs = retained + slots.compactMap { $0 }
                 saveAlarms()
