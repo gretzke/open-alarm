@@ -501,6 +501,12 @@ final class AlarmStore: ObservableObject {
         load()
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
         let current = alarms[index]
+        // An editor opened before the check can still convert the armed time to weekly.
+        if current.hasArmedEdit, !draft.repeatDays.isEmpty,
+           let session = wakeCheckSessions[alarm.id], session.separateBackupID != nil {
+            endWakeCheckSession(for: alarm.id, session: session, reason: "convert-armed-edit")
+            runtimePhases[alarm.id] = .scheduled(alarmKitIDs: [alarm.id])
+        }
         var retained = [UUID]()
         let running = isRunning(current) { retained.append($0) }
         let bridgeIDsToCancel = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])

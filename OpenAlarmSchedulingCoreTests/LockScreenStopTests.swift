@@ -523,7 +523,7 @@ extension StopWithoutAppTests {
             XCTAssertNotNil(manager.requests[o.id])
             let row = try XCTUnwrap(store.regularAlarmPresentations.first)
             XCTAssertTrue(row.alarm.isEnabled)
-            XCTAssertTrue(row.isInteractive)
+            XCTAssertFalse(row.isInteractive)
             XCTAssertEqual(row.alarm.trigger, o.alarm.trigger)
             let backup = try XCTUnwrap(store.wakeCheckSessions[o.id]?.separateBackupID)
             try await store.setAlarmEnabled(row.alarm, enabled: false)
@@ -541,7 +541,8 @@ extension StopWithoutAppTests {
         draft.repeatDays = Set(AlarmWeekday.allCases)
         try await store.updateAlarm(try XCTUnwrap(store.alarms.first), with: draft)
         try await store.setAlarmEnabled(try XCTUnwrap(store.alarms.first), enabled: false)
-        XCTAssertEqual(Set(manager.requests.keys), [backup])
+        XCTAssertNil(manager.requests[backup])
+        XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
         await store.confirmWakeUpCheck(for: o.id)
         XCTAssertFalse(try XCTUnwrap(store.alarms.first).isEnabled)
         XCTAssertTrue(manager.requests.isEmpty, "weekly survives confirmation: \(manager.requests.keys)")
@@ -562,5 +563,71 @@ extension StopWithoutAppTests {
             XCTAssertEqual(NextRingResolver.rings(in: snapshot, after: now, calendar: .current).map(\.date), [date])
             XCTAssertTrue(try persistence.widgetSnapshot(registrations: manager.alarms, now: date).rings.isEmpty)
         }
+    }
+}
+
+extension StopWithoutAppTests {
+    private func converted() async throws -> Occurrence {
+        check = true
+        let o = try await stopEdited(.kept, snoozed: true, offset: 180)
+        let store = await openChallenge(o.id)
+        await store.completeDisarmChallenge(for: o.id)
+        let row = try XCTUnwrap(store.regularAlarmPresentations.first)
+        let backup = try XCTUnwrap(store.wakeCheckSessions[o.id]?.separateBackupID)
+        var draft = AlarmDraft(alarm: row.alarm)
+        draft.repeatDays = Set(AlarmWeekday.allCases)
+        try await store.updateAlarm(row.alarm, with: draft)
+        let newRow = try XCTUnwrap(store.regularAlarmPresentations.first)
+        XCTAssertNil(store.wakeCheckSessions[o.id])
+        XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
+        XCTAssertNil(manager.requests[backup])
+        assertRegistration(o, schedule: .runtimeSchedule(for: newRow.alarm), settings: initialSettings)
+        return Occurrence(kind: .repeating, alarm: newRow.alarm, store: store)
+    }
+
+    func testRound3ConvertedThenSnoozed() async throws {
+        let o = try await converted()
+        let store = o.store
+        try makeDue(o.id)
+        try await ring(o, observed: false)
+        let snoozed = try await snooze(o, observed: false)
+        var sessions = persistence.loadWakeCheckSessions()
+        sessions[o.id]?.checkAt = .now.addingTimeInterval(-1)
+        sessions[o.id]?.deadlineAt = .now.addingTimeInterval(175)
+        persistence.saveWakeCheckSessions(sessions)
+        await store.handleAppOpened()
+        if store.wakeUpCheckConfirmationPresentation != nil {
+            await store.confirmWakeUpCheck(for: o.id)
+        }
+        XCTAssertEqual(Set(manager.requests.keys), [o.id])
+        XCTAssertEqual(try manager.alarms.first { $0.id == o.id }?.schedule, .fixed(snoozed))
+    }
+
+    func testRound3ConvertedThenMoved() async throws {
+        let o = try await converted()
+        let saved = try await editTime(o, offset: 3600)
+        let requests = try manager.alarms
+        assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: initialSettings)
+        XCTAssertFalse(requests.contains { $0.schedule == .runtimeSchedule(for: o.alarm) && $0.id == saved.id })
+    }
+
+    func testOpenEditorConvertsWhileSeparateBackupIsWritten() async throws {
+        check = true
+        let o = try await stopEdited(.disposable, snoozed: true)
+        let store = await openChallenge(o.id)
+        var draft = AlarmDraft(alarm: o.alarm)
+        draft.repeatDays = Set(AlarmWeekday.allCases)
+        manager.beforeWrite = { [unowned self] id in
+            manager.beforeWrite = nil
+            XCTAssertNotEqual(id, o.id)
+            try await store.updateAlarm(o.alarm, with: draft)
+        }
+        await store.completeDisarmChallenge(for: o.id)
+        XCTAssertNil(manager.beforeWrite)
+        XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
+        let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+        XCTAssertTrue(saved.isRepeating)
+        XCTAssertEqual(Set(manager.requests.keys), [o.id])
+        assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: initialSettings)
     }
 }
