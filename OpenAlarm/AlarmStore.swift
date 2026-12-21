@@ -1657,7 +1657,7 @@ final class AlarmStore: ObservableObject {
                 alarms[owner].activeOverride?.bridgeAlarmIDs = retained + slots.compactMap { $0 }
                 saveAlarms()
             }
-            rebuildRuntimePhases()
+            rebuildRuntimePhases(repairBridges: false, keepIfUnreadable: true)
         } else {
             cancelReplacedBridges(bridges.subtracting(retained))
             current.activeOverride = nil
@@ -2053,8 +2053,10 @@ final class AlarmStore: ObservableObject {
 
     func rebuildRuntimePhases() { rebuildRuntimePhases(repairBridges: false) }
 
-    private func rebuildRuntimePhases(repairBridges: Bool) {
+    private func rebuildRuntimePhases(repairBridges: Bool, keepIfUnreadable: Bool = false) {
         let runtimeAlarms = try? alarmManager.alarms
+        // A settings pass must not forget the observed ring of another alarm.
+        if keepIfUnreadable && runtimeAlarms == nil { return }
         restoreLegacySnoozeMarks(runtimeAlarms)
         let runtimeByID = Dictionary(uniqueKeysWithValues: (runtimeAlarms ?? []).map { ($0.id, $0) })
         if runtimeAlarms == nil { runtimePhases = [:] }

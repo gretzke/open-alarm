@@ -33,6 +33,31 @@ extension StopWithoutAppTests {
         }
     }
 
+    func testBridgeRebuildKeepsObservedRingOfAnotherAlarm() async throws {
+        let o = try await prepare(.repeating, age: 24 * 3600 + 60)
+        try XCTSkipIf(o.alarm.hour == 0 && o.alarm.minute == 0, "Need a time before this alarm")
+        var earlier = UserAlarm(trigger: .time(hour: 0, minute: 0),
+                                recurrence: .weekly(AlarmWeekday.allCases), deleteAfterUse: false)
+        let plan = BridgeDateCalculator.bridgeDates(hour: 0, minute: 0, repeatDays: earlier.repeatDays,
+            overrideKind: .modifyNext, modifiedTime: (0, 5), referenceDate: .now)
+        let ids = plan.bridgeDates.map { _ in UUID() }
+        earlier.nextTriggerOverrideDate = plan.bridgeDates[0]
+        earlier.activeOverride = OverrideState(kind: .modifyNext, bridgeAlarmIDs: ids,
+                                               restoreAnchorDate: plan.restoreAnchorDate)
+        for (id, date) in zip(ids, plan.bridgeDates) {
+            try await register(earlier, id: id, date: date, schedule: .fixed(date), settings: initialSettings)
+        }
+        persistence.saveUserAlarms([earlier, o.alarm])
+        try await ring(o)
+        XCTAssertEqual(o.store.alarms.map(\.id), [earlier.id, o.id])
+        XCTAssertEqual(o.store.runtimePhases[o.id], .alerting(alarmKitID: o.id))
+        manager.failRead = true
+        defer { manager.failRead = false }
+        let start = manager.calls.count
+        try await changeSettings(o)
+        XCTAssertTrue(manager.alerting.contains(o.id), "Alarm silenced: \(manager.calls.dropFirst(start).suffix(3))")
+    }
+
     func testRound4LegacyUpgradeDuringReadOutage() async throws {
         let o = try await prepare(.repeating)
         try await ring(o, observed: false)
