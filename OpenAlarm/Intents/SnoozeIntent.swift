@@ -63,8 +63,9 @@ struct SnoozeIntent: LiveActivityIntent {
                 alarmManager: AlarmKitScheduler()
             )
             NotificationCenter.default.post(name: .disarmChallengeRequested, object: nil)
-            await WidgetSnapshotPublisher.flush()
+            let refresh = Task { await WidgetSnapshotPublisher.flush() }
             await requestForegroundEscalation()
+            await refresh.value
             IntentDiagnostics.log("SnoozeIntent limit reached, routed to disarm id=\(id.uuidString)")
             return .result()
         }
@@ -123,6 +124,7 @@ struct SnoozeIntent: LiveActivityIntent {
         } catch {
             if id == alarm.id { IntentDiagnostics.alarm(.cancel, id: id, reason: "snooze", error: error) }
         }
+        var needsForeground = false
         do {
             _ = try await AlarmManager.shared.schedule(id: id, configuration: config)
             if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format()) }
@@ -139,15 +141,17 @@ struct SnoozeIntent: LiveActivityIntent {
                     alarmManager: AlarmKitScheduler()
                 )
                 NotificationCenter.default.post(name: .disarmChallengeRequested, object: nil)
-                await requestForegroundEscalation()
+                needsForeground = true
             }
         }
 
+        let refresh = WidgetSnapshotPublisher.installed?.refresh()
+        if needsForeground { await requestForegroundEscalation() }
         if alarm.isNap {
             NapCountdownLiveActivityManager.shared.sync(with: alarm)
         }
 
-        await WidgetSnapshotPublisher.flush()
+        await refresh?.value
         return .result()
     }
 
