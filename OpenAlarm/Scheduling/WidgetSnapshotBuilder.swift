@@ -9,10 +9,9 @@ enum WidgetSnapshotBuilder {
         var rings: [WidgetSnapshot.Ring] = []
         for alarm in alarms where !alarm.isTryOut {
             let bridges = alarm.activeOverride?.bridgeAlarmIDs ?? []
-            var ids = [alarm.id] + bridges
-            if let session = sessions[alarm.id] {
-                // The parent ID is occupied by a wake-check backup. Only the
-                // regular weekly schedule can be projected past its deadline.
+            let ids = [alarm.id] + bridges
+            let session = sessions[alarm.id]
+            if let session {
                 guard alarm.isRepeating, !alarm.isNap else { continue }
                 if alarm.isEnabled, alarm.activeOverride == nil, now < session.deadlineAt {
                     rings.append(.init(
@@ -21,12 +20,15 @@ enum WidgetSnapshotBuilder {
                         startsAfter: session.deadlineAt
                     ))
                 }
-                ids = bridges
             }
 
             let disarming = alarm.lifecycleState == .awaitingDisarmChallenge || !pendingDisarmIDs.isDisjoint(with: ids)
             for id in ids {
                 for registration in registered[id] ?? [] {
+                    // Stop can replace the backup with the weekly registration
+                    // while the expired session still awaits task completion.
+                    if let session, id == alarm.id,
+                       now < session.deadlineAt || registration.schedule?.isRecurring != true { continue }
                     let schedule: WidgetSnapshot.Ring.Schedule
                     switch registration.schedule {
                     case .fixed(let date):

@@ -85,6 +85,31 @@ final class WidgetSnapshotTests: ActiveOccurrenceTestCase {
         }
     }
 
+    func testStopAfterWeeklySnoozeShowsRestoredRingWhileTasksAreOpen() async throws {
+        let occurrence = try await prepare(.repeating)
+        try await ring(occurrence)
+        try await snooze(occurrence)
+        try makeDue(occurrence.id)
+        try await ring(occurrence)
+        try await stopForTasks(occurrence)
+        XCTAssertEqual(occurrence.store.disarmPresentation?.id, occurrence.id)
+        XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().contains(occurrence.id))
+
+        let held = try XCTUnwrap(manager.alarms.first { $0.id == occurrence.id })
+        guard case .relative(let hour, let minute, let days) = held.schedule, !days.isEmpty else {
+            return XCTFail("Stop did not restore the weekly registration")
+        }
+        let now = Date.now
+        let expected = BridgeDateCalculator.nextOccurrences(
+            count: 1, hour: hour, minute: minute, repeatDays: days, after: now, calendar: .current
+        )
+        let published = try snapshot(at: now)
+        XCTAssertEqual(published.rings.map(\.alarmID), [occurrence.id])
+        XCTAssertEqual(published.rings.first?.schedule, .wallClock(hour: hour, minute: minute, repeatDays: days))
+        XCTAssertNil(published.rings.first?.startsAfter)
+        XCTAssertEqual(try rings(at: now).map(\.date), expected)
+    }
+
     func testWakeCheckProjectionBeforeAndAfterCheckAndEdit() async throws {
         for kind in [AlarmKind.kept, .nap, .repeating, .modified] {
             let occurrence = try await prepare(kind)
@@ -338,6 +363,20 @@ extension WidgetSnapshotTests {
         for await _ in reloads.stream { count += 1 }
         XCTAssertEqual(count, 4)
         first.deleteAlarm(alarm)
+    }
+}
+
+extension StopWithoutAppTests {
+    func testStoppedBackupShowsRegisteredWeeklyRingWithExpiredSession() async throws {
+        let occurrence = try await ringingBackup()
+        try await performStopIntent(occurrence.id)
+        let now = Date.now
+        let session = try XCTUnwrap(persistence.loadWakeCheckSessions()[occurrence.id])
+        XCTAssertLessThan(session.deadlineAt, now)
+        let snapshot = try persistence.widgetSnapshot(registrations: manager.alarms, now: now)
+        XCTAssertEqual(snapshot.rings.map(\.alarmID), [occurrence.id])
+        XCTAssertNil(snapshot.rings.first?.startsAfter)
+        XCTAssertEqual(NextRingResolver.rings(in: snapshot, after: now, calendar: .current).first?.isFixed, false)
     }
 }
 
