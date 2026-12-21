@@ -748,6 +748,9 @@ struct WakeCheckSession: Codable, Equatable, Sendable {
     var checkAt: Date
     var deadlineAt: Date
     var notificationID: String
+    // Stop may already have armed a one-time edit under the parent ID.
+    var separateBackupID: UUID?
+    var backupID: UUID { separateBackupID ?? alarmID }
     // Older versions stored edits here. New sessions omit this key.
     private var legacyEdit: Bool?
     var modifiedDuringSession: Bool {
@@ -757,7 +760,7 @@ struct WakeCheckSession: Codable, Equatable, Sendable {
     var ringtoneID: String?
 
     private enum CodingKeys: String, CodingKey {
-        case alarmID, cycle, checkAt, deadlineAt, notificationID, ringtoneID
+        case alarmID, cycle, checkAt, deadlineAt, notificationID, ringtoneID, separateBackupID
         case legacyEdit = "modifiedDuringSession"
     }
 

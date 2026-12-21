@@ -493,7 +493,11 @@ final class AlarmStore: ObservableObject {
             defaultSharedSettings: defaultSharedSettings
         )
 
+        let replacingArmedEdit = current.hasArmedEdit
         if running {
+            if replacingArmedEdit && !updated.isRepeating {
+                updated.armedEditDate = updated.nextOneTimeDate(after: .now)
+            }
             updated.lifecycleState = current.lifecycleState
             updated.snoozeCount = current.snoozeCount
             updated.changedWhileRunning = true
@@ -509,7 +513,12 @@ final class AlarmStore: ObservableObject {
         saveAlarms()
         backUpAlarmSettingsAfterLocalChange()
 
-        if !running { await process(event: .updated, for: alarm.id) }
+        if !running {
+            await process(event: .updated, for: alarm.id)
+        } else if replacingArmedEdit {
+            cancelRegistration(id: alarm.id, reason: "replace-armed-edit")
+            await scheduleAlarm(updated, reason: "replace-armed-edit")
+        }
     }
 
     // MARK: - Update Next Alarm Occurrence
@@ -610,6 +619,7 @@ final class AlarmStore: ObservableObject {
 
         // Clean up wake-check session if active
         if let session = wakeCheckSessions[alarm.id] {
+            if let backup = session.separateBackupID { _ = cancelBackstopRegistration(id: backup) }
             wakeCheckNotificationService.cancelNotification(id: session.notificationID)
             wakeCheckSessions.removeValue(forKey: alarm.id)
             persistence.saveWakeCheckSessions(wakeCheckSessions)
@@ -689,7 +699,13 @@ final class AlarmStore: ObservableObject {
         // Normal enable/disable
         let running = enabled && isRunning(alarms[index])
         alarms[index].isEnabled = enabled
-        if !enabled { alertReferenceStore.clear(alarmKitID: alarm.id) }
+        if !enabled {
+            if alarms[index].armedEditDate != nil, runtimePhases[alarm.id] == .awaitingWakeCheck {
+                cancelRegistration(id: alarm.id, reason: "disable-armed-edit")
+            }
+            alarms[index].armedEditDate = nil
+            alertReferenceStore.clear(alarmKitID: alarm.id)
+        }
         alarms[index].changedWhileRunning = running
         if !running { alarms[index].snoozeCount = 0 }
         alarms[index].updatedAt = .now
@@ -1044,9 +1060,10 @@ final class AlarmStore: ObservableObject {
             guard let registrations = try? alarmManager.alarms else { return true }
             return registrations.first { $0.id == alarmID }?.schedule?.isRecurring == true
         }()
-        if !keepWeekly {
-            try? alarmManager.stop(id: alarmID)
-            cancelRegistration(id: alarmID, reason: reason)
+        let armedEdit = alarms.first { $0.id == alarmID }?.armedEditDate != nil
+        if session.separateBackupID != nil || (!keepWeekly && !armedEdit) {
+            try? alarmManager.stop(id: session.backupID)
+            cancelRegistration(id: session.backupID, reason: reason)
         }
 
         wakeCheckSessions.removeValue(forKey: alarmID)
@@ -1120,17 +1137,20 @@ final class AlarmStore: ObservableObject {
                         resolvedSettings: settings,
                         ringtoneID: ringtoneID
                     )
-                    try? alarmManager.stop(id: alarmID)
-                    cancelRegistration(id: alarmID, reason: "wake-check-grace")
+                    try? alarmManager.stop(id: session.backupID)
+                    cancelRegistration(id: session.backupID, reason: "wake-check-grace")
                     recordAlertReference(
-                        alarmKitID: alarmID,
+                        alarmKitID: session.backupID,
                         expectedFireDate: newDeadline,
                         ringtoneID: ringtoneID,
                         parentAlarmID: alarm.id
                     )
                     try? await scheduleParent(
-                        id: alarmID, configuration: config, reason: "wake-check-grace", at: newDeadline.ISO8601Format()
+                        id: session.backupID, configuration: config, reason: "wake-check-grace", at: newDeadline.ISO8601Format()
                     )
+                    if let backup = session.separateBackupID, wakeCheckSessions[alarmID]?.backupID != backup {
+                        cancelRegistration(id: backup, reason: "late-grace")
+                    }
                 }
 
                 return newDeadline
@@ -1258,7 +1278,10 @@ final class AlarmStore: ObservableObject {
 
     func completeDisarmChallenge(for alarmID: UUID) async {
         // A second completion must not consume the backup of a check already started.
-        guard runtimePhases[alarmID] != .awaitingWakeCheck else { return }
+        if runtimePhases[alarmID] == .awaitingWakeCheck {
+            guard disarmPresentation?.id == alarmID else { return }
+            runtimePhases[alarmID] = .awaitingDisarmChallenge(alarmKitID: alarmID)
+        }
         let completedAlarmKitID: UUID
         if case .awaitingDisarmChallenge(let activeAlarmKitID) = runtimePhases[alarmID] {
             completedAlarmKitID = activeAlarmKitID
@@ -1369,7 +1392,7 @@ final class AlarmStore: ObservableObject {
             preferredID: preferredRingtoneID
         )
 
-        let session = WakeCheckSession(
+        var session = WakeCheckSession(
             alarmID: alarmID,
             cycle: newCycle,
             checkAt: checkAt,
@@ -1377,6 +1400,8 @@ final class AlarmStore: ObservableObject {
             notificationID: notificationID,
             ringtoneID: ringtoneID
         )
+        if let backup = previousSession?.separateBackupID { _ = cancelBackstopRegistration(id: backup) }
+        if alarm.hasArmedEdit { session.separateBackupID = UUID() }
         wakeCheckSessions[alarmID] = session
         persistence.saveWakeCheckSessions(wakeCheckSessions)
 
@@ -1402,10 +1427,8 @@ final class AlarmStore: ObservableObject {
             return
         }
 
-        // Schedule backup alarm at deadline. Deliberately reuses the alarm's
-        // own UUID as the AlarmKit ID: the canonical schedule is never active
-        // during a wake check, and StopIntent must resolve the backup firing
-        // back to this alarm.
+        // A one-time edit already armed by Stop must survive the entire check.
+        let backupID = session.backupID
         let config = AlarmSchedulingRequest.makeWakeCheckBackupConfiguration(
             for: alarm,
             deadlineAt: deadlineAt,
@@ -1414,19 +1437,23 @@ final class AlarmStore: ObservableObject {
         )
         guard isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) else { return }
         // Stop may already have restored the regular registration under this ID.
-        try? alarmManager.stop(id: alarmID)
-        cancelRegistration(id: alarmID, reason: "wake-check-backup")
+        try? alarmManager.stop(id: backupID)
+        cancelRegistration(id: backupID, reason: "wake-check-backup")
         recordAlertReference(
-            alarmKitID: alarmID,
+            alarmKitID: backupID,
             expectedFireDate: deadlineAt,
             ringtoneID: ringtoneID,
             parentAlarmID: alarm.id
         )
         let written: Void? = try? await scheduleParent(
-            id: alarmID, configuration: config, reason: "wake-check-backup", at: deadlineAt.ISO8601Format()
+            id: backupID, configuration: config, reason: "wake-check-backup", at: deadlineAt.ISO8601Format()
         )
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
         if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
+            if backupID != alarmID {
+                cancelRegistration(id: backupID, reason: "late-backup")
+                return
+            }
             await reconcileLateWrite(alarmID: alarmID, reason: "late-backup", writeFailed: written == nil)
         }
     }
@@ -1434,7 +1461,7 @@ final class AlarmStore: ObservableObject {
     private func wantedRegistration(for id: UUID, previous: AlarmSchedulingRequest?) -> AlarmSchedulingRequest? {
         guard let index = alarms.firstIndex(where: { $0.id == id }) else { return nil }
         let alarm = alarms[index]
-        if let session = wakeCheckSessions[id], session.deadlineAt > .now {
+        if let session = wakeCheckSessions[id], session.backupID == id, session.deadlineAt > .now {
             let settings = resolvedSettingsForAlarm(alarm)
             let tone = currentRingtoneID(for: alarm, settings: settings, preferredID: session.ringtoneID)
             return .makeWakeCheckBackupConfiguration(
@@ -1536,7 +1563,16 @@ final class AlarmStore: ObservableObject {
         load()
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
         var current = alarms[index]
-        guard !current.isFullyDisabled, !current.isPaused, !isRunning(current) else { return }
+        guard !current.isFullyDisabled, !current.isPaused else { return }
+        let running = isRunning(current)
+        if running && !current.hasArmedEdit {
+            if current.isRepeating && current.activeOverride == nil && !current.changedWhileRunning
+                && wakeCheckSessions[current.id] == nil {
+                alarms[index].changedWhileRunning = true
+                saveAlarms()
+            }
+            return
+        }
         let bridges = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
             .union(current.activeOverride?.bridgeAlarmIDs ?? [])
         cancelReplacedBridges(bridges)
@@ -1544,7 +1580,7 @@ final class AlarmStore: ObservableObject {
             current.activeOverride = nil
             current.nextTriggerOverrideDate = nil
         }
-        current.changedWhileRunning = false
+        if !running { current.changedWhileRunning = false }
         if !current.isNap { current.snoozeCount = 0 }
         if current != alarms[index] {
             alarms[index] = current
@@ -1839,23 +1875,12 @@ final class AlarmStore: ObservableObject {
         }
 
         let calendar = Calendar.autoupdatingCurrent
-        var components = DateComponents()
-        components.hour = alarm.hour
-        components.minute = alarm.minute
-        components.second = 0
-
         if alarm.repeatDays.isEmpty {
-            return calendar.nextDate(
-                after: .now,
-                matching: components,
-                matchingPolicy: .nextTime,
-                repeatedTimePolicy: .first,
-                direction: .forward
-            )
+            return alarm.nextOneTimeDate(after: .now)
         }
 
         return alarm.repeatDays.compactMap { day in
-            var weekdayComponents = components
+            var weekdayComponents = DateComponents(hour: alarm.hour, minute: alarm.minute, second: 0)
             weekdayComponents.weekday = day.rawValue
             return calendar.nextDate(
                 after: .now,

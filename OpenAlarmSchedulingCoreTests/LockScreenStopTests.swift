@@ -1,0 +1,224 @@
+import XCTest
+
+@testable import OpenAlarmSchedulingCore
+
+extension StopWithoutAppTests {
+    private func editTime(_ o: Occurrence, offset: TimeInterval = 7200) async throws -> UserAlarm {
+        let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+        var draft = AlarmDraft(alarm: saved)
+        draft.time = Date.now.addingTimeInterval(offset)
+        try await o.store.updateAlarm(saved, with: draft)
+        return try XCTUnwrap(persistence.loadUserAlarms().first)
+    }
+
+    private func armedDate() throws -> Date {
+        try XCTUnwrap(persistence.loadUserAlarms().first?.armedEditDate)
+    }
+
+    private func passArmedDate() throws {
+        var alarm = try XCTUnwrap(persistence.loadUserAlarms().first)
+        alarm.armedEditDate = .now.addingTimeInterval(-60)
+        persistence.saveUserAlarms([alarm])
+    }
+
+    private func stopEdited(_ kind: AlarmKind, snoozed: Bool, offset: TimeInterval = 7200) async throws -> Occurrence {
+        visible = false
+        let o = try await prepare(kind)
+        try await ring(o, observed: false)
+        if snoozed { try await snooze(o, observed: false) }
+        let edited = try await editTime(o, offset: offset)
+        if snoozed { try await ring(o, observed: false) }
+        let before = manager.calls.count
+        try await performStopIntent(o.id)
+        assertRegistration(o, schedule: .runtimeSchedule(for: edited), settings: initialSettings)
+        XCTAssertEqual(manager.calls.dropFirst(before).filter { $0 == .schedule(o.id) }.count, 1)
+        XCTAssertGreaterThan(try armedDate(), .now)
+        return Occurrence(kind: kind, alarm: edited, store: o.store)
+    }
+
+    private func finishStopped(_ o: Occurrence) async throws -> AlarmStore {
+        let opened = await openChallenge(o.id)
+        await opened.completeDisarmChallenge(for: o.id)
+        if check {
+            XCTAssertNotNil(opened.wakeCheckSessions[o.id])
+            await opened.confirmWakeUpCheck(for: o.id)
+        }
+        return opened
+    }
+
+    func testLockedOneTimeEditArmedOnceBeforeOpeningAndThroughCompletion() async throws {
+        for kind in [AlarmKind.kept, .disposable] {
+            for needsTasks in [true, false] {
+                for needsCheck in [false, true] {
+                    tasks = needsTasks
+                    check = needsCheck
+                    let o = try await stopEdited(kind, snoozed: needsTasks)
+                    let date = try armedDate()
+                    let before = manager.calls.count
+                    if tasks || check {
+                        manager.alerting.insert(try backstop(for: o.id))
+                        try await performStopIntent(o.id)
+                        XCTAssertEqual(try armedDate(), date)
+                    }
+                    assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+                    let opened = await openChallenge(o.id)
+                    await opened.completeDisarmChallenge(for: o.id)
+                    if check {
+                        XCTAssertNotNil(opened.wakeCheckSessions[o.id])
+                        XCTAssertTrue(manager.requests.values.contains { if case .wakeCheckBackup = $0 { true } else { false } })
+                        assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+                        await opened.confirmWakeUpCheck(for: o.id)
+                    }
+                    XCTAssertFalse(manager.calls.dropFirst(before).contains(.schedule(o.id)))
+                    XCTAssertFalse(manager.calls.dropFirst(before).contains(.cancel(o.id)))
+                    XCTAssertEqual(Set(manager.requests.keys), [o.id])
+                    assertOutcome(.rearmed, opened, o.id)
+                }
+            }
+        }
+    }
+
+    func testLockedOneTimeEditUsedUpBeforeOpeningEvenAfterSnooze() async throws {
+        for kind in [AlarmKind.kept, .disposable] {
+            for snoozed in [false, true] {
+                tasks = snoozed
+                check = !snoozed
+                let o = try await stopEdited(kind, snoozed: false)
+                try passArmedDate()
+                try await ring(o, observed: false)
+                if snoozed {
+                    try await snooze(o, observed: false)
+                    try await ring(o, observed: false)
+                }
+                let before = manager.calls.count
+                try await performStopIntent(o.id)
+                XCTAssertNil(manager.requests[o.id])
+                XCTAssertFalse(manager.calls.dropFirst(before).contains(.schedule(o.id)))
+                let opened = try await finishStopped(o)
+                assertOutcome(kind.outcome, opened, o.id)
+                XCTAssertTrue(manager.requests.isEmpty)
+            }
+        }
+    }
+
+    func testLockedOneTimeEditExpiresWithoutSecondStop() async throws {
+        for kind in [AlarmKind.kept, .disposable] {
+            let o = try await stopEdited(kind, snoozed: true)
+            try passArmedDate()
+            try await ring(o, observed: false)
+            manager.expireUnansweredOneShot(o.id)
+            let opened = try await finishStopped(o)
+            assertOutcome(kind.outcome, opened, o.id)
+            XCTAssertTrue(manager.requests.isEmpty)
+        }
+    }
+
+    func testLockedOneTimeSecondEditAndPastTime() async throws {
+        tasks = true
+        let o = try await stopEdited(.kept, snoozed: true, offset: -3600)
+        XCTAssertGreaterThan(try armedDate().timeIntervalSinceNow, 20 * 3600)
+        let updated = try await editTime(o, offset: 10800)
+        XCTAssertEqual(try armedDate().timeIntervalSinceNow, 10800, accuracy: 61)
+        assertRegistration(o, schedule: .runtimeSchedule(for: updated), settings: initialSettings)
+        let before = manager.calls.count
+        try await performStopIntent(o.id)
+        _ = try await finishStopped(o)
+        XCTAssertFalse(manager.calls.dropFirst(before).contains(.schedule(o.id)))
+        assertRegistration(o, schedule: .runtimeSchedule(for: updated), settings: initialSettings)
+    }
+
+    func testLockedEditDuringCheckAndStopOfBackup() async throws {
+        check = true
+        for kind in [AlarmKind.kept, .disposable] {
+            let o = try await prepare(kind)
+            try await ring(o, observed: false)
+            try await performStopIntent(o.id)
+            let store = await openChallenge(o.id)
+            await store.completeDisarmChallenge(for: o.id)
+            let edited = try await editTime(Occurrence(kind: kind, alarm: o.alarm, store: store))
+            var sessions = persistence.loadWakeCheckSessions()
+            sessions[o.id]?.deadlineAt = .now.addingTimeInterval(-1)
+            persistence.saveWakeCheckSessions(sessions)
+            visible = false
+            try await ring(o, observed: false)
+            try await performStopIntent(o.id)
+            assertRegistration(o, schedule: .runtimeSchedule(for: edited), settings: initialSettings)
+            let before = manager.calls.count
+            let opened = try await finishStopped(o)
+            assertOutcome(.rearmed, opened, o.id)
+            XCTAssertFalse(manager.calls.dropFirst(before).contains(.schedule(o.id)))
+        }
+    }
+
+    func testLockedEditOrUndoOfRingingBridgeBeforeAnchor() async throws {
+        for kind in [OverrideKind.modifyNext, .skipNext] {
+            for edit in [true, false] {
+                let o = try await prepare(.modified, overrideKind: kind)
+                var alarm = o.alarm
+                alarm.activeOverride?.restoreAnchorDate = .now.addingTimeInterval(3600)
+                persistence.saveUserAlarms([alarm])
+                try await ring(o, observed: false)
+                if edit {
+                    _ = try await editTime(o)
+                } else if kind == .skipNext {
+                    try await o.store.setAlarmEnabled(alarm, enabled: true)
+                } else {
+                    try await o.store.removeNextOccurrenceOverride(alarm)
+                }
+                try await performStopIntent(o.id)
+                let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+                XCTAssertNil(saved.activeOverride)
+                assertWeekly(saved, "before anchor")
+                XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), [saved.id])
+            }
+        }
+    }
+
+    func testLockedOverrideDuringWeeklyRingRemovesOnlyRecurringParent() async throws {
+        for skip in [true, false] {
+            let o = try await prepare(.repeating)
+            try await ring(o, observed: false)
+            if skip {
+                try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: true)
+            } else {
+                var draft = AlarmDraft(alarm: o.alarm)
+                draft.time = .now.addingTimeInterval(7200)
+                try await o.store.updateNextAlarmOccurrence(o.alarm, with: draft)
+            }
+            try await performStopIntent(o.id)
+            let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+            XCTAssertEqual(Set(manager.requests.keys), Set(try XCTUnwrap(saved.activeOverride).bridgeAlarmIDs))
+            let date = Date.now.addingTimeInterval(600)
+            try await manager.schedule(id: o.id, configuration: .wakeCheckBackup(saved, deadlineAt: date, initialSettings, ringtoneID: nil))
+            try await performStopIntent(o.id)
+            guard case .wakeCheckBackup = manager.requests[o.id] else { return XCTFail("Backup lost") }
+        }
+    }
+
+    func testLockedWeeklyEditOrDefaultsWhileRinging() async throws {
+        for edit in [true, false] {
+            let o = try await prepare(.repeating)
+            try await ring(o, observed: false)
+            if edit { _ = try await editTime(o) } else { try await changeSettings(o) }
+            try await performStopIntent(o.id)
+            let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+            assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: effectiveDefaults(o))
+        }
+    }
+
+    func testLockedVisibleChallengeCanFinishDespiteCheckPhase() async throws {
+        tasks = true
+        check = true
+        let o = try await prepare(.repeating)
+        try await ring(o, observed: false)
+        try await performStopIntent(o.id)
+        let store = await openChallenge(o.id)
+        // Simulate a check phase that arrived while the screen was still presented.
+        await store.process(event: .challengeCompleted(alarmKitID: o.id), for: o.id)
+        XCTAssertEqual(store.runtimePhases[o.id], .awaitingWakeCheck)
+        XCTAssertNotNil(store.disarmPresentation)
+        await store.completeDisarmChallenge(for: o.id)
+        XCTAssertNil(store.disarmPresentation)
+        XCTAssertFalse(persistence.loadPendingDisarmAlarmIDs().contains(o.id))
+    }
+}

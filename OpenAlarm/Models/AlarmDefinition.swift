@@ -71,6 +71,18 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
     var isEnabled: Bool
     var snoozeCount: Int
     var changedWhileRunning = false
+    // Stop already armed this edit. Its next firing consumes the edit.
+    var armedEditDate: Date?
+
+    var hasArmedEdit: Bool { armedEditDate.map { $0 > .now } == true }
+
+    func nextOneTimeDate(after now: Date) -> Date? {
+        Calendar.autoupdatingCurrent.nextDate(
+            after: now, matching: DateComponents(hour: hour, minute: minute, second: 0),
+            matchingPolicy: .nextTime, repeatedTimePolicy: .first
+        )
+    }
+
     var lifecycleState: AlarmLifecycleState
     var nextTriggerOverrideDate: Date?
     var activeOverride: OverrideState?
@@ -370,7 +382,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
         case isEnabled
         case activeOverride
         case skipNextUntilDate  // legacy, read-only for migration
-        case snoozeCount, changedWhileRunning
+        case snoozeCount, changedWhileRunning, armedEditDate
         case lifecycleState
         case createdAt
         case updatedAt
@@ -451,6 +463,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
             }
         }
 
+        armedEditDate = try container.decodeIfPresent(Date.self, forKey: .armedEditDate)
         changedWhileRunning = try container.decodeIfPresent(Bool.self, forKey: .changedWhileRunning) ?? false
         snoozeCount = try container.decodeIfPresent(Int.self, forKey: .snoozeCount) ?? 0
 
@@ -477,6 +490,7 @@ struct AlarmDefinition: Identifiable, Codable, Equatable, Sendable {
         try container.encodeIfPresent(nextTriggerOverrideDate, forKey: .nextTriggerOverrideDate)
         try container.encode(isEnabled, forKey: .isEnabled)
         try container.encodeIfPresent(activeOverride, forKey: .activeOverride)
+        try container.encodeIfPresent(armedEditDate, forKey: .armedEditDate)
         try container.encode(changedWhileRunning, forKey: .changedWhileRunning)
         try container.encode(snoozeCount, forKey: .snoozeCount)
         try container.encode(lifecycleState, forKey: .lifecycleState)

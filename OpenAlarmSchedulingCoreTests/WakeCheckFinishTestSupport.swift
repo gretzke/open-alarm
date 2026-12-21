@@ -650,7 +650,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             let slot = try XCTUnwrap(BackstopSlotStore.backstopID(forParent: alarm.id, defaults: defaults))
             await store.completeDisarmChallenge(for: alarm.id)
             XCTAssertNil(manager.requests[slot])
-            guard case .wakeCheckBackup = manager.requests[alarm.id] else { return XCTFail("Missing check") }
+            let backupID = try XCTUnwrap(store.wakeCheckSessions[alarm.id]?.backupID)
+            guard case .wakeCheckBackup = manager.requests[backupID] else { return XCTFail("Missing check") }
             await store.confirmWakeUpCheck(for: alarm.id)
             XCTAssertEqual(Set(manager.requests.keys), [alarm.id])
             assertRegistration(occurrence, schedule: expected, settings: effectiveDefaults(occurrence), id: alarm.id)

@@ -196,7 +196,10 @@ enum AlarmStateMachine {
                 )
             }
 
-            if alarm.isRepeating || modifiedDuringSession {
+            if let date = alarm.armedEditDate, date > now {
+                return keepArmedEdit(alarm, now: now)
+            }
+            if alarm.isRepeating || (modifiedDuringSession && alarm.armedEditDate == nil) {
                 return TransitionResult(
                     phase: .scheduled(alarmKitIDs: [alarm.id]),
                     effects: [
@@ -263,10 +266,8 @@ enum AlarmStateMachine {
         if resolvedSettings.wakeUpCheckEnabled {
             return TransitionResult(
                 phase: .awaitingWakeCheck,
-                effects: [
-                    .cancelAlarmKit(ids: [akID]),
-                    .persist(bookkept(alarm, now: now, lifecycleState: .awaitingWakeCheck)),
-                ]
+                effects: (alarm.armedEditDate == nil ? [.cancelAlarmKit(ids: [akID])] : [])
+                    + [.persist(bookkept(alarm, now: now, lifecycleState: .awaitingWakeCheck))]
             )
         }
 
@@ -291,7 +292,10 @@ enum AlarmStateMachine {
             )
         }
 
-        if alarm.isRepeating || alarm.changedWhileRunning {
+        if let date = alarm.armedEditDate, date > now {
+            return keepArmedEdit(alarm, now: now)
+        }
+        if alarm.isRepeating || (alarm.changedWhileRunning && alarm.armedEditDate == nil) {
             return TransitionResult(
                 phase: .scheduled(alarmKitIDs: [alarm.id]),
                 effects: [
@@ -317,6 +321,13 @@ enum AlarmStateMachine {
         )
     }
 
+    private static func keepArmedEdit(_ alarm: AlarmDefinition, now: Date) -> TransitionResult {
+        TransitionResult(
+            phase: .scheduled(alarmKitIDs: [alarm.id]),
+            effects: [.persist(bookkept(alarm, now: now, lifecycleState: .scheduled))]
+        )
+    }
+
     /// Post-lifecycle bookkeeping applied to the persisted alarm. Snooze count
     /// always resets when a lifecycle completes (R-5.5).
     private static func bookkept(
@@ -327,7 +338,10 @@ enum AlarmStateMachine {
     ) -> AlarmDefinition {
         var updated = alarm
         updated.snoozeCount = 0
-        if lifecycleState != .awaitingWakeCheck { updated.changedWhileRunning = false }
+        if lifecycleState != .awaitingWakeCheck {
+            updated.changedWhileRunning = false
+            updated.armedEditDate = nil
+        }
         if let isEnabled {
             updated.isEnabled = isEnabled
         }

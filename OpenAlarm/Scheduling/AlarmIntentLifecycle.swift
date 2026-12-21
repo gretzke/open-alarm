@@ -280,7 +280,7 @@ extension OverrideState {
 }
 
 extension AlarmIntentLifecycle {
-    enum RestoreDecision { case leave, resetCount, register }
+    enum RestoreDecision { case leave, resetCount, cancelWeekly, register }
 
     static func restoreDecision(
         alarm: AlarmDefinition?, intentID: UUID, pending: Set<UUID>, session: WakeCheckSession?,
@@ -288,21 +288,26 @@ extension AlarmIntentLifecycle {
         pendingSnooze: Bool = false
     ) -> RestoreDecision {
         guard let alarm, !pendingSnooze, pending.contains(intentID) || pending.contains(alarm.id),
-              !alarm.isNap, alarm.isRepeating, alarm.isEnabled || alarm.isSkippingNext else { return .leave }
+              !alarm.isNap, alarm.isRepeating || alarm.changedWhileRunning,
+              alarm.isEnabled || alarm.isSkippingNext else { return .leave }
         if let session, session.deadlineAt > now { return .leave }
 
-        if let override = alarm.activeOverride,
-           !override.isExhausted(at: now, registrations: registrations, fireDate: { bridgeDates[$0] }) {
-            return .resetCount
-        }
-
-        guard let registrations else {
-            return retry || alarm.snoozeCount > 0 || session != nil || alarm.activeOverride != nil ? .register : .leave
-        }
-        let schedule = registrations.first { $0.id == alarm.id }?.schedule
-        if schedule?.isRecurring == true { return .resetCount }
+        let schedule = registrations?.first { $0.id == alarm.id }?.schedule
         if case .fixed(let date) = schedule, date > now { return .leave }
-        return .register
+        // A full edit or undo retains the firing bridge only for intent resolution.
+        if alarm.changedWhileRunning {
+            return alarm.armedEditDate == nil ? .register : .resetCount
+        }
+        if let override = alarm.activeOverride {
+            if override.isExhausted(at: now, registrations: registrations, fireDate: { bridgeDates[$0] }) {
+                return .register
+            }
+            return schedule?.isRecurring == true ? .cancelWeekly : .resetCount
+        }
+        guard registrations != nil else {
+            return retry || alarm.snoozeCount > 0 || session != nil ? .register : .leave
+        }
+        return schedule?.isRecurring == true ? .resetCount : .register
     }
 
     // The Live Activities target has no AlarmStore. In the app, await its repair
@@ -330,13 +335,21 @@ extension AlarmIntentLifecycle {
                 if reference?.isPendingSnooze(at: now) == true { pendingSnooze = true }
                 bridgeDates[id] = reference?.expectedFireDate
             }
+            let session = persistence.loadWakeCheckSessions()[parentID]
+            if let session, let backup = session.separateBackupID, session.deadlineAt <= now {
+                cancelForRestore(backup, alarmManager: alarmManager, defaults: defaults)
+            }
             let decision = restoreDecision(
                 alarm: alarm, intentID: intentID, pending: pending,
-                session: persistence.loadWakeCheckSessions()[parentID], bridgeDates: bridgeDates,
+                session: session, bridgeDates: bridgeDates,
                 registrations: registrations, now: now, retry: attempt > 0, pendingSnooze: pendingSnooze
             )
             guard decision != .leave else { return }
             alarm.snoozeCount = 0
+            if let date = alarm.armedEditDate, date <= now {
+                alarm.changedWhileRunning = false
+                alarm.armedEditDate = nil
+            }
             let retired = decision == .register ? alarm.activeOverride : nil
             if retired != nil {
                 if alarm.isSkippingNext { alarm.isEnabled = true }
@@ -346,6 +359,9 @@ extension AlarmIntentLifecycle {
             if alarm != alarms[index] {
                 alarms[index] = alarm
                 persistence.saveUserAlarms(alarms)
+            }
+            if decision == .cancelWeekly {
+                cancelForRestore(parentID, alarmManager: alarmManager, defaults: defaults)
             }
             guard decision == .register else { return }
             if let retired {
@@ -367,7 +383,8 @@ extension AlarmIntentLifecycle {
             let tone = references.reference(alarmKitID: intentID)?.ringtoneID
                 ?? LastRingtoneStore.lastRingtoneID(forAlarm: parentID, defaults: defaults)
                 ?? alarm.resolvedSharedSettings(defaults: shared).ringtoneID
-            let ringtoneID = RingtoneCatalog.resolve(tone).id
+            let settings = alarm.resolvedSharedSettings(defaults: shared)
+            let ringtoneID = RingtoneCatalog.resolve(settings.selectedRingtoneIDs.contains(tone) ? tone : settings.ringtoneID).id
             func registration(_ model: AlarmDefinition, _ settings: SharedAlarmSettings) -> AlarmSchedulingRequest {
                 .makeConfiguration(for: model, schedule: .runtimeSchedule(for: model),
                                    defaultSharedSettings: settings, ringtoneID: ringtoneID)
@@ -384,7 +401,8 @@ extension AlarmIntentLifecycle {
                 continue
             }
 
-            let current = persistence.loadUserAlarms().first { $0.id == parentID }
+            var saved = persistence.loadUserAlarms()
+            let current = saved.first { $0.id == parentID }
             let stillPending = persistence.loadPendingDisarmAlarmIDs()
             let deadline = persistence.loadWakeCheckSessions()[parentID]?.deadlineAt
             let reloaded = current.map { registration($0, persistence.loadDefaultSharedSettings()) }
@@ -395,6 +413,13 @@ extension AlarmIntentLifecycle {
                 if repaired != true, current?.isEnabled != true {
                     cancelForRestore(parentID, alarmManager: alarmManager, defaults: defaults)
                 }
+            } else if alarm.changedWhileRunning, let index = saved.firstIndex(where: { $0.id == parentID }) {
+                if alarm.isRepeating {
+                    saved[index].changedWhileRunning = false
+                } else {
+                    saved[index].armedEditDate = alarm.nextOneTimeDate(after: now)
+                }
+                persistence.saveUserAlarms(saved)
             }
             return
         }
