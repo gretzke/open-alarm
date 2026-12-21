@@ -512,3 +512,38 @@ extension StopWithoutAppTests {
         XCTAssertNil(store.wakeUpCheckConfirmationPresentation)
     }
 }
+
+extension StopWithoutAppTests {
+    func testReviewArmedEditDisplayedOff() async throws {
+        check = true
+        for kind in [AlarmKind.kept, .disposable] {
+            let o = try await stopEdited(kind, snoozed: true, offset: 120)
+            let store = await openChallenge(o.id)
+            await store.completeDisarmChallenge(for: o.id)
+            XCTAssertNotNil(manager.requests[o.id])
+            let row = try XCTUnwrap(store.regularAlarmPresentations.first)
+            XCTAssertTrue(row.alarm.isEnabled)
+            XCTAssertTrue(row.isInteractive)
+            XCTAssertEqual(row.alarm.trigger, o.alarm.trigger)
+            let backup = try XCTUnwrap(store.wakeCheckSessions[o.id]?.separateBackupID)
+            try await store.setAlarmEnabled(row.alarm, enabled: false)
+            XCTAssertEqual(Set(manager.requests.keys), [backup])
+        }
+    }
+
+    func testReviewDisableAfterConvertingToWeekly() async throws {
+        check = true
+        let o = try await stopEdited(.kept, snoozed: true)
+        let store = await openChallenge(o.id)
+        await store.completeDisarmChallenge(for: o.id)
+        let backup = try XCTUnwrap(store.wakeCheckSessions[o.id]?.separateBackupID)
+        var draft = AlarmDraft(alarm: try XCTUnwrap(store.alarms.first))
+        draft.repeatDays = Set(AlarmWeekday.allCases)
+        try await store.updateAlarm(try XCTUnwrap(store.alarms.first), with: draft)
+        try await store.setAlarmEnabled(try XCTUnwrap(store.alarms.first), enabled: false)
+        XCTAssertEqual(Set(manager.requests.keys), [backup])
+        await store.confirmWakeUpCheck(for: o.id)
+        XCTAssertFalse(try XCTUnwrap(store.alarms.first).isEnabled)
+        XCTAssertTrue(manager.requests.isEmpty, "weekly survives confirmation: \(manager.requests.keys)")
+    }
+}

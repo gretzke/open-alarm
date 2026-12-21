@@ -374,7 +374,7 @@ enum AlarmListDisplayPolicy {
         for alarm: AlarmDefinition,
         hasActiveWakeCheckSession: Bool
     ) -> Presentation {
-        guard hasActiveWakeCheckSession, !alarm.isRepeating else {
+        guard hasActiveWakeCheckSession, !alarm.isRepeating, !alarm.hasArmedEdit else {
             return .show(alarm: alarm, isInteractive: true)
         }
 

@@ -719,7 +719,7 @@ final class AlarmStore: ObservableObject {
         let running = enabled && isRunning(alarms[index])
         alarms[index].isEnabled = enabled
         if !enabled {
-            if alarms[index].armedEditDate != nil, runtimePhases[alarm.id] == .awaitingWakeCheck {
+            if wakeCheckSessions[alarm.id]?.separateBackupID != nil, runtimePhases[alarm.id] == .awaitingWakeCheck {
                 cancelRegistration(id: alarm.id, reason: "disable-armed-edit")
             }
             alarms[index].armedEditDate = nil
