@@ -34,7 +34,7 @@ enum BridgeDateCalculator {
             count: neededOccurrences,
             hour: hour, minute: minute,
             repeatDays: repeatDays,
-            after: referenceDate,
+            after: referenceDate.addingTimeInterval(1),
             calendar: calendar
         )
 
@@ -63,6 +63,24 @@ enum BridgeDateCalculator {
         }
 
         return Result(bridgeDates: bridgeDates, restoreAnchorDate: restoreAnchorDate)
+    }
+
+    /// Rebuild an existing override without moving its modified occurrence to another day.
+    static func rebuiltBridgeDates(
+        hour: Int, minute: Int, repeatDays: [AlarmWeekday], override: OverrideState,
+        nextTriggerOverrideDate: Date?, referenceDate: Date, calendar: Calendar = .autoupdatingCurrent
+    ) -> [Date] {
+        precondition(!repeatDays.isEmpty, "Override requires a repeating alarm")
+        var dates: [Date] = []
+        if override.kind == .modifyNext, let modified = nextTriggerOverrideDate, modified > referenceDate {
+            dates.append(modified)
+        }
+        dates += nextOccurrences(
+            count: SchedulingConstants.bridgeWindowSize - dates.count,
+            hour: hour, minute: minute, repeatDays: repeatDays,
+            after: max(referenceDate, override.restoreAnchorDate), calendar: calendar
+        )
+        return dates
     }
 
     private static func modifiedBridgeDate(
@@ -123,7 +141,6 @@ enum BridgeDateCalculator {
         calendar: Calendar
     ) -> [Date] {
         var dates: [Date] = []
-        let searchStart = referenceDate.addingTimeInterval(1)
 
         var nextPerDay: [(weekday: AlarmWeekday, date: Date)] = repeatDays.compactMap { weekday in
             var components = DateComponents()
@@ -133,7 +150,7 @@ enum BridgeDateCalculator {
             components.second = 0
 
             guard let next = calendar.nextDate(
-                after: searchStart,
+                after: referenceDate,
                 matching: components,
                 matchingPolicy: .nextTime,
                 repeatedTimePolicy: .first,

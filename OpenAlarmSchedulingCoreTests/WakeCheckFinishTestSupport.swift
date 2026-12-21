@@ -272,7 +272,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         return Occurrence(kind: kind, alarm: alarm, store: launchStore())
     }
 
-    private func register(
+    func register(
         _ alarm: UserAlarm, id: UUID, date: Date, schedule: AlarmSchedule, settings: SharedAlarmSettings
     ) async throws {
         let tone = references.reference(alarmKitID: id)?.ringtoneID ?? settings.ringtoneID

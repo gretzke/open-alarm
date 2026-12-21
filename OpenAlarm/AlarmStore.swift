@@ -1485,21 +1485,10 @@ final class AlarmStore: ObservableObject {
                 try? alarmManager.cancel(id: bridgeID)
             }
 
-            // Recalculate bridge dates and create fresh UUIDs
-            let calendar = Calendar.autoupdatingCurrent
-            let modifiedTime: (hour: Int, minute: Int)? = override.kind == .modifyNext
-                ? alarm.nextTriggerOverrideDate.map { date in
-                    (calendar.component(.hour, from: date), calendar.component(.minute, from: date))
-                }
-                : nil
-
-            let result = BridgeDateCalculator.bridgeDates(
-                hour: alarm.hour, minute: alarm.minute,
-                repeatDays: alarm.repeatDays,
-                overrideKind: override.kind,
-                modifiedTime: modifiedTime,
-                referenceDate: .now,
-                calendar: calendar
+            let dates = BridgeDateCalculator.rebuiltBridgeDates(
+                hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,
+                override: override, nextTriggerOverrideDate: alarm.nextTriggerOverrideDate,
+                referenceDate: .now
             )
 
             let newBridgeIDs = (0..<SchedulingConstants.bridgeWindowSize).map { _ in UUID() }
@@ -1522,7 +1511,7 @@ final class AlarmStore: ObservableObject {
             for (i, bridgeID) in newBridgeIDs.enumerated() {
                 await scheduleBridgeAlarm(
                     bridgeID: bridgeID,
-                    trigger: .fixed(result.bridgeDates[i]),
+                    trigger: .fixed(dates[i]),
                     parentAlarm: updatedAlarm
                 )
             }
