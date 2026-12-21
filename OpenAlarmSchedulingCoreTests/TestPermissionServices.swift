@@ -2,7 +2,8 @@
 
 @MainActor
 final class TestAlarmPermissions: AlarmPermissionServicing {
-    func currentStatus() -> AlarmPermissionStatus { .authorized }
+    var status = AlarmPermissionStatus.authorized
+    func currentStatus() -> AlarmPermissionStatus { status }
     func requestAuthorization() async -> AlarmPermissionStatus { .authorized }
 }
 

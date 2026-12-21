@@ -21,6 +21,9 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     private(set) var calls: [Call] = []
     var alerting = Set<UUID>()
     var failCancelIDs = Set<UUID>()
+    var failOnce = Set<UUID>()
+    var failFirstBridge = false
+    var afterSchedule: ((UUID) -> Void)?
     var failScheduleID: UUID?
     var failAllSchedules = false
     var onScheduleFailure: ((UUID) -> Void)?
@@ -84,7 +87,11 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     func schedule(id: UUID, configuration: AlarmSchedulingRequest) async throws {
         calls.append(.schedule(id))
-        if failNextSchedule || failAllSchedules || id == failScheduleID {
+        if failFirstBridge, case .bridge = configuration {
+            failFirstBridge = false
+            failScheduleID = id
+        }
+        if failNextSchedule || failAllSchedules || id == failScheduleID || failOnce.remove(id) != nil {
             failNextSchedule = false
             onScheduleFailure?(id)
             throw NSError(domain: "FinishTests", code: 43)
@@ -101,6 +108,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
         if rejectDuplicateID, requests[id] != nil { throw CocoaError(.fileWriteFileExists) }
         requests[id] = configuration
         alerting.remove(id)
+        afterSchedule?(id)
     }
 
     func releaseSchedule() {
@@ -119,18 +127,19 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     func cancel(id: UUID) throws {
         calls.append(.cancel(id))
         onCancel?(id)
-        if failCancelIDs.contains(id) { throw NSError(domain: "FinishTests", code: 42) }
+        if failCancelIDs.contains(id) || failOnce.remove(id) != nil { throw NSError(domain: "FinishTests", code: 42) }
         guard requests.removeValue(forKey: id) != nil else { throw CocoaError(.fileNoSuchFile) }
         alerting.remove(id)
     }
 }
 
 @MainActor
-private final class FinishNotifications: WakeUpCheckNotificationServicing {
+final class FinishNotifications: WakeUpCheckNotificationServicing {
+    var changes: [String] = []
     func scheduleWakeCheckNotification(
         alarmID: UUID, cycle: Int, triggerDate: Date, shouldSchedule: @escaping @MainActor () -> Bool
-    ) async {}
-    func cancelNotification(id: String) {}
+    ) async { changes.append(alarmID.uuidString) }
+    func cancelNotification(id: String) { changes.append(id) }
     func ensureCategoryRegistered() {}
 }
 
@@ -140,6 +149,8 @@ class WakeCheckFinishTestCase: XCTestCase {
     enum Outcome { case deleted, off, rearmed }
 
     let manager = FinishAlarmManager()
+    let notifications = FinishNotifications()
+    let permissions = TestAlarmPermissions()
     let suite = "wake-finish-\(UUID())"
     lazy var defaults = UserDefaults(suiteName: suite)!
     lazy var persistence = AlarmPersistence(defaults: defaults)
@@ -176,7 +187,7 @@ class WakeCheckFinishTestCase: XCTestCase {
     func launchStore(manager: FinishAlarmManager? = nil, defaults: UserDefaults? = nil) -> AlarmStore {
         AlarmStore(
             alarmManager: manager ?? self.manager,
-            permissionService: TestAlarmPermissions(),
+            permissionService: permissions,
             notificationPermissionService: TestNotificationPermissions(),
             environment: AlarmStoreEnvironment(
                 liveActivitiesEnabled: { true },
@@ -187,7 +198,7 @@ class WakeCheckFinishTestCase: XCTestCase {
                 protectedDataAvailableNotification: nil
             ),
             userDefaults: defaults ?? self.defaults,
-            wakeCheckNotificationService: FinishNotifications()
+            wakeCheckNotificationService: notifications
         )
     }
 

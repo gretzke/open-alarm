@@ -4,14 +4,14 @@ import XCTest
 
 final class AppRouteTests: XCTestCase {
     func testExactURLs() throws {
-        for route in [AppRoute.newAlarm, .newNap, .alarms] {
+        for route in [AppRoute.newAlarm, .newNap, .alarms, .editAlarm(UUID())] {
             XCTAssertEqual(AppRoute(url: route.url), route)
         }
         XCTAssertEqual(AppRoute.alarms.url.absoluteString, "openalarm://alarms")
         XCTAssertEqual(AppRoute.newAlarm.url.absoluteString, "openalarm://alarm/new")
         XCTAssertEqual(AppRoute.newNap.url.absoluteString, "openalarm://nap/new")
         for string in ["openalarm://alarm", "openalarm://nap", "openalarm://nap/extend?minutes=1",
-                       "openalarm://alarm/edit", "https://alarm/new", "openalarm://nap/new/",
+                       "openalarm://alarm/edit?id=bad", "openalarm://alarm/edit", "https://alarm/new", "openalarm://nap/new/",
                        "openalarm://alarm/new?x", "openalarm://nap/new#x"] {
             XCTAssertNil(AppRoute(url: try XCTUnwrap(URL(string: string))), string)
         }
@@ -41,9 +41,14 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(AppRoutePolicy.destination(for: .newAlarm, context: context), .alarmEditor)
         XCTAssertEqual(AppRoutePolicy.destination(for: .newNap, context: context), .napEditor)
         XCTAssertEqual(AppRoutePolicy.destination(for: .alarms, context: context), .alarmTab)
+        let id = UUID()
+        XCTAssertEqual(AppRoutePolicy.destination(for: .editAlarm(id), context: context), .alarmTab)
+        context.editableAlarmID = id
+        XCTAssertEqual(AppRoutePolicy.destination(for: .editAlarm(id), context: context), .editAlarm(id))
         for flag in [\AppRoutePolicy.Context.onboardingActive, \.wakeFlowActive,
                      \.permissionPromptActive, \.alreadyPresented] {
             context[keyPath: flag] = true
+            XCTAssertNil(AppRoutePolicy.destination(for: .editAlarm(id), context: context))
             XCTAssertNil(AppRoutePolicy.destination(for: .newAlarm, context: context))
             XCTAssertNil(AppRoutePolicy.destination(for: .newNap, context: context))
             XCTAssertNil(AppRoutePolicy.destination(for: .alarms, context: context))
@@ -109,7 +114,7 @@ final class AppRouteStoreTests: ActiveOccurrenceTestCase {
                 XCTAssertEqual(context.napInUse, napInUse, file: file, line: line)
                 let destination = AppRoutePolicy.destination(for: request, context: context)
                 let expected: AppRoutePolicy.Destination = request == .newAlarm
-                    ? .alarmEditor : (napInUse || request == .alarms ? .alarmTab : .napEditor)
+                    ? .alarmEditor : (napInUse || request != .newNap ? .alarmTab : .napEditor)
                 XCTAssertEqual(destination, blocked ? nil : expected, file: file, line: line)
             }
             return OpenResult(
@@ -121,7 +126,7 @@ final class AppRouteStoreTests: ActiveOccurrenceTestCase {
         }
 
         let baseline = await open(nil)
-        for route in [AppRoute.newAlarm, .newNap, .alarms] {
+        for route in [AppRoute.newAlarm, .newNap, .alarms, .editAlarm(UUID())] {
             let routed = await open(route)
             XCTAssertEqual(routed, baseline, file: file, line: line)
         }
