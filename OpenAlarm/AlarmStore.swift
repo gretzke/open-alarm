@@ -250,6 +250,15 @@ final class AlarmStore: ObservableObject {
         rebuildRuntimePhases()
         observeAlarmUpdates()
 
+        AlarmIntentLifecycle.repairAfterStop = { [weak self] id, defaults in
+            guard let self, self.defaults === defaults else { return false }
+            self.load()
+            self.wakeCheckSessions = self.persistence.loadWakeCheckSessions()
+            self.defaultSharedSettings = self.persistence.loadDefaultSharedSettings()
+            await self.reconcileLateWrite(alarmID: id, reason: "stop-rearm")
+            return true
+        }
+
         wakeCheckConfirmationObserver = NotificationCenter.default.addObserver(
             forName: .wakeUpCheckConfirmationRequested,
             object: nil,
@@ -1086,8 +1095,12 @@ final class AlarmStore: ObservableObject {
         saveGraceAppliedIDs(graceApplied)
 
         wakeCheckNotificationService.cancelNotification(id: session.notificationID)
-        try? alarmManager.stop(id: alarmID)
-        cancelRegistration(id: alarmID, reason: reason)
+        let keepWeekly = disarmPresentation?.id == alarmID
+            && (try? alarmManager.alarms.first { $0.id == alarmID }?.schedule) == .recurring
+        if !keepWeekly {
+            try? alarmManager.stop(id: alarmID)
+            cancelRegistration(id: alarmID, reason: reason)
+        }
 
         wakeCheckSessions.removeValue(forKey: alarmID)
         persistence.saveWakeCheckSessions(wakeCheckSessions)
@@ -1301,6 +1314,8 @@ final class AlarmStore: ObservableObject {
 
         // Remove from pending disarm — pending set may contain bridge UUID or parent ID
         var pendingIDs = persistence.loadPendingDisarmAlarmIDs()
+        // Stop may have retired the bridge after this challenge opened.
+        if completedAlarmKitID != alarmID, pendingIDs.contains(alarmID) { load() }
         pendingIDs.remove(alarmID)
         pendingIDs.remove(completedAlarmKitID)
         // Also remove any bridge IDs for this alarm
@@ -1350,10 +1365,11 @@ final class AlarmStore: ObservableObject {
 
         // Refresh bridge runtime IDs after returning to override-active.
         if case .overrideActive = phase, let override = alarms.first(where: { $0.id == alarmID })?.activeOverride {
-            let runtimeAlarms = (try? alarmManager.alarms) ?? []
-            let runtimeIDs = Set(runtimeAlarms.map { $0.id })
+            let runtimeAlarms = try? alarmManager.alarms
+            let runtimeIDs = Set((runtimeAlarms ?? []).map { $0.id })
             let liveBridgeIDs = Set(override.bridgeAlarmIDs.filter { runtimeIDs.contains($0) })
             runtimePhases[alarmID] = .overrideActive(bridgeAlarmIDs: liveBridgeIDs)
+            await restoreExhaustedOverride(for: alarmID, registrations: runtimeAlarms)
         }
 
         // Revoke any backstop slot survivor. The manager's own registration was
@@ -1469,54 +1485,57 @@ final class AlarmStore: ObservableObject {
             id: alarmID, configuration: config, reason: "wake-check-backup", at: deadlineAt.ISO8601Format()
         )
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
-        await reconcileLateWakeCheckBackupWrite(alarmID: alarmID, cycle: newCycle)
+        if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
+            await reconcileLateWrite(alarmID: alarmID, reason: "late-backup")
+        }
     }
 
-    /// The backup write above can land AFTER the session it belongs to has
-    /// ended (confirm) or been replaced (a new cycle), because the schedule
-    /// call suspends and the pre-write cycle guard cannot see changes that
-    /// happen during the call itself. A stale write occupies the canonical
-    /// slot, so repair from the CURRENT session/model state — a blind cancel
-    /// would kill a confirmed alarm's re-armed canonical registration.
-    private func reconcileLateWakeCheckBackupWrite(alarmID: UUID, cycle: Int) async {
-        guard let alarm = alarms.first(where: { $0.id == alarmID }) else { return }
-
-        if let current = wakeCheckSessions[alarmID] {
-            guard current.cycle != cycle else { return }
-            // A newer cycle owns the canonical slot; restore its backup.
+    // Both the backup and Stop can finish writing after another operation has
+    // claimed the parent ID. The store owns corrections for both paths.
+    private func reconcileLateWrite(alarmID: UUID, reason: String) async {
+        func cancel() {
+            try? alarmManager.stop(id: alarmID)
+            cancelRegistration(id: alarmID, reason: reason)
+        }
+        cancel()
+        guard let alarm = alarms.first(where: { $0.id == alarmID }),
+              alarm.isEnabled || alarm.isSkippingNext else { return }
+        if let current = wakeCheckSessions[alarmID], current.deadlineAt > .now {
             let settings = resolvedSettingsForAlarm(alarm)
-            let ringtoneID = currentRingtoneID(
-                for: alarm,
-                settings: settings,
-                preferredID: current.ringtoneID
-            )
+            let tone = currentRingtoneID(for: alarm, settings: settings, preferredID: current.ringtoneID)
             let config = AlarmSchedulingRequest.makeWakeCheckBackupConfiguration(
-                for: alarm,
-                deadlineAt: current.deadlineAt,
-                resolvedSettings: settings,
-                ringtoneID: ringtoneID
+                for: alarm, deadlineAt: current.deadlineAt, resolvedSettings: settings, ringtoneID: tone
             )
             recordAlertReference(
-                alarmKitID: alarmID,
-                expectedFireDate: current.deadlineAt,
-                ringtoneID: ringtoneID,
-                parentAlarmID: alarm.id
+                alarmKitID: alarmID, expectedFireDate: current.deadlineAt, ringtoneID: tone, parentAlarmID: alarmID
             )
-            try? await scheduleParent(
-                id: alarmID, configuration: config, reason: "late-backup", at: current.deadlineAt.ISO8601Format()
-            )
-            return
-        }
-
-        // Session ended while the write was in flight; restore whatever the
-        // confirm branch left behind (R-7.7): a re-armed canonical schedule
-        // for an enabled, non-overridden alarm, an empty slot otherwise.
-        if alarm.isEnabled, alarm.activeOverride == nil, alarm.lifecycleState == .scheduled {
-            await scheduleAlarm(alarm, reason: "late-backup")
+            for _ in 0..<2 {
+                do {
+                    try await scheduleParent(
+                        id: alarmID, configuration: config, reason: reason, at: current.deadlineAt.ISO8601Format()
+                    )
+                    break
+                } catch {
+                    guard wakeCheckSessions[alarmID] == current, isEnabledOrSkipping(alarmID) else { return }
+                    cancel()
+                }
+            }
+        } else if alarm.activeOverride != nil {
+            await restoreExhaustedOverride(for: alarmID, registrations: try? alarmManager.alarms)
         } else {
-            try? alarmManager.stop(id: alarmID)
-            cancelRegistration(id: alarmID, reason: "late-backup")
+            await scheduleAlarm(alarm, reason: reason)
         }
+        if !isEnabledOrSkipping(alarmID) {
+            cancel()
+            if !alarms.contains(where: { $0.id == alarmID }) {
+                LastRingtoneStore.clear(forAlarm: alarmID, defaults: defaults)
+                alertReferenceStore.clear(alarmKitID: alarmID)
+            }
+        }
+    }
+
+    private func isEnabledOrSkipping(_ id: UUID) -> Bool {
+        alarms.contains { $0.id == id && ($0.isEnabled || $0.isSkippingNext) }
     }
 
     // MARK: - Internal Scheduling (unified code path)
@@ -1672,6 +1691,7 @@ final class AlarmStore: ObservableObject {
             )
             persistLastScheduledRingtoneID(ringtoneID, for: alarm.id)
         } catch {
+            guard isEnabledOrSkipping(alarm.id) else { return }
             Self.logger.warning("Schedule failed for \(alarm.id), retrying: \((error as NSError).domain):\((error as NSError).code)")
             try? alarmManager.stop(id: alarm.id)
             cancelRegistration(id: alarm.id, reason: "schedule-retry")
@@ -2220,28 +2240,41 @@ final class AlarmStore: ObservableObject {
                 break
             }
 
-            // Restore alarm state. The override must be cleared from the model
-            // BEFORE processing — scheduleAlarm refuses to register an alarm
-            // with an active override.
-            alarms[index].activeOverride = nil
-            alarms[index].nextTriggerOverrideDate = nil
-            if alarm.isSkippingNext {
-                alarms[index].isEnabled = true
-            }
-            alarms[index].lifecycleState = .scheduled
-            alarms[index].snoozeCount = 0
-            alarms[index].updatedAt = .now
-            saveAlarms()
-
-            // Cancels remaining bridges and re-registers the canonical schedule.
-            await process(
-                event: .overrideRestored(bridgeAlarmIDs: Set(override.bridgeAlarmIDs)),
-                for: alarm.id
-            )
-            // Stop can retire another override while the registration is in flight.
-            // Each change was already saved before scheduling.
-            load()
+            await restoreOverride(at: index, alarm: alarm, override: override)
         }
+    }
+
+    // A completed Stop is proof that the due bridge is over. Unlike an
+    // unsolicited AlarmKit update it need not wait for the grace period.
+    private func restoreExhaustedOverride(for id: UUID, registrations: [ScheduledAlarm]?) async {
+        guard let index = alarms.firstIndex(where: { $0.id == id }),
+              let override = alarms[index].activeOverride,
+              override.isExhausted(at: .now, registrations: registrations, fireDate: {
+                  alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate
+              }) else { return }
+        await restoreOverride(at: index, alarm: alarms[index], override: override)
+    }
+
+    private func restoreOverride(at index: Int, alarm: UserAlarm, override: OverrideState) async {
+        // Clear the override first so scheduleAlarm accepts the regular registration.
+        alarms[index].activeOverride = nil
+        alarms[index].nextTriggerOverrideDate = nil
+        if alarm.isSkippingNext {
+            alarms[index].isEnabled = true
+        }
+        alarms[index].lifecycleState = .scheduled
+        alarms[index].snoozeCount = 0
+        alarms[index].updatedAt = .now
+        saveAlarms()
+
+        // Cancels remaining bridges and re-registers the canonical schedule.
+        await process(
+            event: .overrideRestored(bridgeAlarmIDs: Set(override.bridgeAlarmIDs)),
+            for: alarm.id
+        )
+        // Stop can retire another override while the registration is in flight.
+        // Each change was already saved before scheduling.
+        load()
     }
 
     // cleanupStaleAlarms removed — every alarm that fires goes through

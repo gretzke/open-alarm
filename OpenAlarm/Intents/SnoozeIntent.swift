@@ -18,6 +18,7 @@ struct SnoozeIntent: LiveActivityIntent {
         self.alarmID = ""
     }
 
+    @MainActor
     func perform() async throws -> some IntentResult {
         guard let id = UUID(uuidString: alarmID) else {
             return .result()
@@ -66,7 +67,7 @@ struct SnoozeIntent: LiveActivityIntent {
         }
 
         AlarmIntentLifecycle.clearEarlierDisarmForSnooze(
-            alarm: &alarm, alarms: alarms, persistence: persistence
+            alarm: &alarm, alarms: alarms, persistence: persistence, alarmManager: AlarmKitScheduler()
         )
         alarm.snoozeCount += 1
         alarm.updatedAt = .now
@@ -125,13 +126,18 @@ struct SnoozeIntent: LiveActivityIntent {
         } catch {
             AlertReferenceStore().clear(alarmKitID: id)
             if id == alarm.id { IntentDiagnostics.alarm(.schedule, id: id, reason: "snooze", at: snoozeDate.ISO8601Format(), error: error) }
+            if alarm.isRepeating {
+                await AlarmIntentLifecycle.routeLimitReachedToDisarm(
+                    intentID: id, alarms: persistence.loadUserAlarms(), persistence: persistence,
+                    alarmManager: AlarmKitScheduler()
+                )
+                NotificationCenter.default.post(name: .disarmChallengeRequested, object: nil)
+                await requestForegroundEscalation()
+            }
         }
 
         if alarm.isNap {
-            let updatedNap = alarm
-            await MainActor.run {
-                NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
-            }
+            NapCountdownLiveActivityManager.shared.sync(with: alarm)
         }
 
         return .result()

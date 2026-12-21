@@ -145,18 +145,34 @@ enum AlarmIntentLifecycle {
     }
 
     // Backstops have no snooze button. A granted snooze belongs to a later ring.
+    @MainActor
     static func clearEarlierDisarmForSnooze(
         alarm: inout AlarmDefinition, alarms: [AlarmDefinition], persistence: AlarmPersistence,
-        alertReferenceStore: AlertReferenceStore = AlertReferenceStore()
+        alarmManager: any AlarmManagerScheduling, defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults
     ) {
+        let references = AlertReferenceStore(defaults: defaults)
         let pending = persistence.loadPendingDisarmAlarmIDs()
         let remaining = pending.filter { id in
             resolveParentAlarm(
-                for: id, in: alarms, persistence: persistence, alertReferenceStore: alertReferenceStore
+                for: id, in: alarms, persistence: persistence, alertReferenceStore: references
             )?.alarm.id != alarm.id
         }
-        if remaining != pending { persistence.savePendingDisarmAlarmIDs(remaining) }
         if alarm.lifecycleState == .awaitingDisarmChallenge { alarm.lifecycleState = .scheduled }
+        guard remaining != pending else { return }
+        persistence.savePendingDisarmAlarmIDs(remaining)
+        if let slot = BackstopSlotStore.clear(forParent: alarm.id, defaults: defaults) {
+            try? alarmManager.stop(id: slot)
+            try? alarmManager.cancel(id: slot)
+        }
+        var sessions = persistence.loadWakeCheckSessions()
+        guard let session = sessions[alarm.id], session.deadlineAt <= .now else { return }
+        sessions[alarm.id] = nil
+        persistence.saveWakeCheckSessions(sessions)
+        saveGraceAppliedIDs(loadGraceAppliedIDs(defaults: defaults).subtracting([alarm.id]), defaults: defaults)
+        persistence.savePendingWakeUpCheckShowConfirmUIIDs(
+            persistence.loadPendingWakeUpCheckShowConfirmUIIDs().subtracting([alarm.id])
+        )
+        if alarm.lifecycleState == .awaitingWakeCheck { alarm.lifecycleState = .scheduled }
     }
 
     @MainActor
@@ -262,27 +278,35 @@ enum AlarmIntentLifecycle {
 
 // MARK: - Regular registration after Stop
 
+extension OverrideState {
+    func isExhausted(
+        at now: Date, registrations: [ScheduledAlarm]?, fireDate: (UUID) -> Date?
+    ) -> Bool {
+        restoreAnchorDate <= now && !bridgeAlarmIDs.contains { id in
+            guard let date = fireDate(id), date > now else { return false }
+            return registrations?.contains(where: { $0.id == id }) != false
+        }
+    }
+}
+
 extension AlarmIntentLifecycle {
     enum RestoreDecision { case leave, resetCount, register }
 
     static func restoreDecision(
         alarm: AlarmDefinition?, intentID: UUID, pending: Set<UUID>, session: WakeCheckSession?,
-        bridgeDates: [UUID: Date], registrations: [ScheduledAlarm]?, now: Date
+        bridgeDates: [UUID: Date], registrations: [ScheduledAlarm]?, now: Date, retry: Bool = false
     ) -> RestoreDecision {
         guard let alarm, pending.contains(intentID) || pending.contains(alarm.id),
               !alarm.isNap, alarm.isRepeating, alarm.isEnabled || alarm.isSkippingNext else { return .leave }
         if let session, session.deadlineAt > now { return .leave }
 
-        if let override = alarm.activeOverride {
-            if override.restoreAnchorDate > now { return .resetCount }
-            for id in override.bridgeAlarmIDs {
-                guard let date = bridgeDates[id], date > now else { continue }
-                if registrations?.contains(where: { $0.id == id }) != false { return .resetCount }
-            }
+        if let override = alarm.activeOverride,
+           !override.isExhausted(at: now, registrations: registrations, fireDate: { bridgeDates[$0] }) {
+            return .resetCount
         }
 
         guard let registrations else {
-            return alarm.snoozeCount > 0 || session != nil || alarm.activeOverride != nil ? .register : .leave
+            return retry || alarm.snoozeCount > 0 || session != nil || alarm.activeOverride != nil ? .register : .leave
         }
         switch registrations.first(where: { $0.id == alarm.id })?.schedule {
         case .recurring: return .resetCount
@@ -291,18 +315,9 @@ extension AlarmIntentLifecycle {
         }
     }
 
-    enum ParentSlot: Equatable {
-        case regular(AlarmSchedule)
-        case backup(Date)
-        case empty
-    }
-
-    static func parentSlot(alarm: AlarmDefinition?, session: WakeCheckSession?, now: Date) -> ParentSlot {
-        guard let alarm else { return .empty }
-        if let session, session.deadlineAt > now { return .backup(session.deadlineAt) }
-        guard alarm.isEnabled, alarm.isRepeating, alarm.activeOverride == nil else { return .empty }
-        return .regular(.runtimeSchedule(for: alarm))
-    }
+    // The Live Activities target has no AlarmStore. In the app, await its repair
+    // before returning from the intent so a suspension cannot strand the slot.
+    @MainActor static var repairAfterStop: (@MainActor (UUID, UserDefaults) async -> Bool)?
 
     @MainActor
     static func restoreRegularRing(
@@ -310,7 +325,7 @@ extension AlarmIntentLifecycle {
         alarmManager: any AlarmManagerScheduling, defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults
     ) async {
         let references = AlertReferenceStore(defaults: defaults)
-        for _ in 0..<2 {
+        for attempt in 0..<2 {
             let registrations = try? alarmManager.alarms
             var alarms = persistence.loadUserAlarms()
             guard let index = alarms.firstIndex(where: { $0.id == parentID }) else { return }
@@ -323,7 +338,7 @@ extension AlarmIntentLifecycle {
             let decision = restoreDecision(
                 alarm: alarm, intentID: intentID, pending: pending,
                 session: persistence.loadWakeCheckSessions()[parentID], bridgeDates: bridgeDates,
-                registrations: registrations, now: .now
+                registrations: registrations, now: .now, retry: attempt > 0
             )
             guard decision != .leave else { return }
             alarm.snoozeCount = 0
@@ -353,24 +368,35 @@ extension AlarmIntentLifecycle {
                 }
             }
 
-            let written = ParentSlot.regular(.runtimeSchedule(for: alarm))
+            let shared = persistence.loadDefaultSharedSettings()
             let tone = references.reference(alarmKitID: intentID)?.ringtoneID
                 ?? LastRingtoneStore.lastRingtoneID(forAlarm: parentID, defaults: defaults)
-            guard await writeSlot(
-                written, id: parentID, alarm: alarm, tone: tone, persistence: persistence,
-                alarmManager: alarmManager, defaults: defaults
-            ) else { continue }
+                ?? alarm.resolvedSharedSettings(defaults: shared).ringtoneID
+            let request = AlarmSchedulingRequest.makeConfiguration(
+                for: alarm, schedule: .runtimeSchedule(for: alarm), defaultSharedSettings: shared,
+                ringtoneID: RingtoneCatalog.resolve(tone).id
+            )
+            cancelForRestore(parentID, alarmManager: alarmManager, defaults: defaults)
+            do {
+                try await alarmManager.schedule(id: parentID, configuration: request)
+                IntentDiagnostics.alarm(.schedule, id: parentID, reason: "stop-rearm",
+                                        at: alarm.trigger.diagnosticTime, defaults: defaults)
+            } catch {
+                IntentDiagnostics.alarm(.schedule, id: parentID, reason: "stop-rearm",
+                                        at: alarm.trigger.diagnosticTime, error: error, defaults: defaults)
+                continue
+            }
 
-            // The store may have completed the challenge or edited the alarm
-            // during schedule. Pending IDs alone cannot tell who owns the slot.
             let current = persistence.loadUserAlarms().first { $0.id == parentID }
-            let session = persistence.loadWakeCheckSessions()[parentID]
-            let expected = parentSlot(alarm: current, session: session, now: .now)
-            if expected != written {
-                _ = await writeSlot(
-                    expected, id: parentID, alarm: current, tone: session?.ringtoneID ?? tone,
-                    persistence: persistence, alarmManager: alarmManager, defaults: defaults
-                )
+            let stillPending = persistence.loadPendingDisarmAlarmIDs()
+            let deadline = persistence.loadWakeCheckSessions()[parentID]?.deadlineAt
+            if current != alarm || persistence.loadDefaultSharedSettings() != shared
+                || (!stillPending.contains(intentID) && !stillPending.contains(parentID))
+                || (deadline ?? .distantPast) > .now {
+                let repaired = await repairAfterStop?(parentID, defaults)
+                if repaired != true, current?.isEnabled != true {
+                    cancelForRestore(parentID, alarmManager: alarmManager, defaults: defaults)
+                }
             }
             return
         }
@@ -386,41 +412,6 @@ extension AlarmIntentLifecycle {
             IntentDiagnostics.alarm(.cancel, id: id, reason: "stop-rearm", defaults: defaults)
         } catch {
             IntentDiagnostics.alarm(.cancel, id: id, reason: "stop-rearm", error: error, defaults: defaults)
-        }
-    }
-
-    @MainActor
-    private static func writeSlot(
-        _ slot: ParentSlot, id: UUID, alarm: AlarmDefinition?, tone: String?,
-        persistence: AlarmPersistence, alarmManager: any AlarmManagerScheduling, defaults: UserDefaults
-    ) async -> Bool {
-        cancelForRestore(id, alarmManager: alarmManager, defaults: defaults)
-        guard let alarm else { return true }
-        let shared = persistence.loadDefaultSharedSettings()
-        let settings = alarm.resolvedSharedSettings(defaults: shared)
-        let ringtone = RingtoneCatalog.resolve(tone ?? settings.ringtoneID).id
-        let request: AlarmSchedulingRequest
-        let at: String
-        switch slot {
-        case .regular(let schedule):
-            request = .makeConfiguration(
-                for: alarm, schedule: schedule, defaultSharedSettings: shared, ringtoneID: ringtone
-            )
-            at = alarm.trigger.diagnosticTime
-        case .backup(let deadline):
-            request = .makeWakeCheckBackupConfiguration(
-                for: alarm, deadlineAt: deadline, resolvedSettings: settings, ringtoneID: ringtone
-            )
-            at = deadline.ISO8601Format()
-        case .empty: return true
-        }
-        do {
-            try await alarmManager.schedule(id: id, configuration: request)
-            IntentDiagnostics.alarm(.schedule, id: id, reason: "stop-rearm", at: at, defaults: defaults)
-            return true
-        } catch {
-            IntentDiagnostics.alarm(.schedule, id: id, reason: "stop-rearm", at: at, error: error, defaults: defaults)
-            return false
         }
     }
 }

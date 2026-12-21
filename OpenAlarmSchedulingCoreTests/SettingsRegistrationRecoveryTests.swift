@@ -100,16 +100,16 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         XCTAssertEqual(references.reference(alarmKitID: id), newer)
     }
 
+    // Earlier builds persisted the increment but left no registration or
+    // pending disarm when the fixed schedule failed. Exercise those records.
     private func failSnooze(_ occurrence: Occurrence, observed: Bool = true) async throws {
         try await ring(occurrence, observed: observed)
-        manager.failScheduleID = occurrence.id
-        do {
-            try await snooze(occurrence)
-            XCTFail("Expected snooze schedule to fail")
-        } catch {
-            XCTAssertEqual((error as NSError).code, 43)
-        }
-        manager.failScheduleID = nil
+        var alarm = occurrence.alarm
+        alarm.snoozeCount += 1
+        persistence.saveUserAlarms([alarm])
+        try manager.stop(id: occurrence.id)
+        try? manager.cancel(id: occurrence.id)
+        references.clear(alarmKitID: occurrence.id)
     }
 
     func testFailedRepeatingSnooze() async throws {

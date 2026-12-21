@@ -4,6 +4,7 @@ import XCTest
 
 @MainActor
 final class StopWithoutAppTests: ActiveOccurrenceTestCase {
+    var activeStore: AlarmStore?
     var tasks = false
     var check = false
     var shuffle = false

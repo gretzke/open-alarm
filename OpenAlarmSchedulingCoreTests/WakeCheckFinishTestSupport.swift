@@ -382,7 +382,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         ).id
         XCTAssertTrue(resolved.canSnoozeAgain(currentCount: alarm.snoozeCount))
         AlarmIntentLifecycle.clearEarlierDisarmForSnooze(
-            alarm: &alarm, alarms: alarms, persistence: persistence, alertReferenceStore: references
+            alarm: &alarm, alarms: alarms, persistence: persistence, alarmManager: manager, defaults: defaults
         )
         alarm.snoozeCount += 1
         alarm.updatedAt = .now
@@ -406,13 +406,20 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             try await scheduleRegistration(alarm, id: id, schedule: .fixed(date), settings: settings, tone: tone)
         } catch {
             references.clear(alarmKitID: id)
+            if alarm.isRepeating {
+                await AlarmIntentLifecycle.routeLimitReachedToDisarm(
+                    intentID: id, alarms: persistence.loadUserAlarms(), persistence: persistence,
+                    alarmManager: manager, defaults: defaults
+                )
+                NotificationCenter.default.post(name: .disarmChallengeRequested, object: nil)
+            }
             throw error
         }
         if observed {
             await occurrence.store.handleAppOpened()
             XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, alarm.snoozeCount)
         }
-        assertRegistration(occurrence, schedule: .fixed(date), settings: settings, tone: initialSettings.ringtoneID)
+        assertRegistration(occurrence, schedule: .fixed(date), settings: settings, tone: tone)
         return date
     }
 

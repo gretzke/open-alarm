@@ -3,7 +3,7 @@ import XCTest
 @testable import OpenAlarmSchedulingCore
 
 extension StopWithoutAppTests {
-    private func readyToStop(lastBridge: Bool = false) async throws -> Occurrence {
+    func readyToStop(lastBridge: Bool = false) async throws -> Occurrence {
         visible = false
         var occurrence = try await prepare(lastBridge ? .modified : .repeating, age: 120)
         if lastBridge {
@@ -20,15 +20,16 @@ extension StopWithoutAppTests {
         return occurrence
     }
 
-    private func openChallenge(_ id: UUID) async -> AlarmStore {
+    func openChallenge(_ id: UUID) async -> AlarmStore {
         visible = true
         let store = launchStore()
+        activeStore = store
         await store.handleAppOpened()
         XCTAssertEqual(store.disarmPresentation?.id, id)
         return store
     }
 
-    private func assertBackup(_ id: UUID) throws {
+    func assertBackup(_ id: UUID) throws {
         let session = try XCTUnwrap(persistence.loadWakeCheckSessions()[id])
         XCTAssertEqual(Set(manager.requests.keys), [id])
         guard case .wakeCheckBackup(let alarm, let date, _, let tone) = manager.requests[id] else {
@@ -125,10 +126,16 @@ extension StopWithoutAppTests {
     func testFullAllowanceAndOccurrenceTone() async throws {
         tasks = true
         shuffle = true
-        let o = try await readyToStop()
+        let o = try await prepare(.repeating)
         let id = o.id
-        let tone = try XCTUnwrap(references.reference(alarmKitID: id)?.ringtoneID)
-        let other = try XCTUnwrap(initialSettings.ringtoneIDs.first { $0 != tone })
+        let other = initialSettings.ringtoneID
+        let tone = try XCTUnwrap(initialSettings.ringtoneIDs.first { $0 != other })
+        let date = Date.now.addingTimeInterval(-60)
+        references.record(AlertReference(expectedFireDate: date, ringtoneID: tone, parentAlarmID: id), alarmKitID: id)
+        try await register(o.alarm, id: id, date: date, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+        assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings, tone: tone)
+        try await ringAfterSnoozes(o, count: 1)
+        XCTAssertEqual(references.reference(alarmKitID: id)?.ringtoneID, tone)
         LastRingtoneStore.set(other, forAlarm: id, defaults: defaults)
         try await performStopIntent(id)
         XCTAssertEqual(LastRingtoneStore.lastRingtoneID(forAlarm: id, defaults: defaults), other)
@@ -271,7 +278,7 @@ extension StopWithoutAppTests {
     }
 
     func testLateWriteAfterStoreChange() async throws {
-        for action in [Mutation.edit, .off, .delete, .skip] {
+        for action in Mutation.allCases {
             let o = try await readyToStop()
             manager.beforeWrite = { [unowned self] id in
                 manager.beforeWrite = nil
