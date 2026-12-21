@@ -259,6 +259,7 @@ final class AlarmStore: ObservableObject {
             repaired = true
         }
         if repaired { saveAlarms() }
+        restoreLegacySnoozeMarks()
         rebuildRuntimePhases()
         observeAlarmUpdates()
 
@@ -1950,6 +1951,31 @@ final class AlarmStore: ObservableObject {
             if let index = alarms.firstIndex(where: { $0.id == updatedAlarm.id }) {
                 alarms[index] = updatedAlarm
                 saveAlarms()
+            }
+        }
+    }
+
+    // Builds 114 through 116 wrote the fire date without marking the snooze.
+    private func restoreLegacySnoozeMarks() {
+        let now = Date.now
+        guard alarms.contains(where: { $0.snoozeCount > 0 }),
+              let registrations = try? alarmManager.alarms else { return }
+        for alarm in alarms where alarm.snoozeCount > 0 && !alarm.isNap {
+            let bridges = alarm.activeOverride?.bridgeAlarmIDs ?? []
+            for entry in registrations where entry.id == alarm.id || bridges.contains(entry.id) {
+                guard case .fixed(let date) = entry.schedule, date > now,
+                      wakeCheckSessions[alarm.id]?.backupID != entry.id,
+                      var ref = alertReferenceStore.reference(alarmKitID: entry.id), ref.isSnooze == nil,
+                      abs(ref.expectedFireDate.timeIntervalSince(date)) < 1 else { continue }
+                if entry.id != alarm.id {
+                    guard alarm.isRepeating, let override = alarm.activeOverride,
+                          !BridgeDateCalculator.rebuiltBridgeDates(
+                            hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays,
+                            override: override, nextTriggerOverrideDate: alarm.nextTriggerOverrideDate, referenceDate: now
+                          ).contains(ref.expectedFireDate) else { continue }
+                }
+                ref.isSnooze = true
+                alertReferenceStore.record(ref, alarmKitID: entry.id)
             }
         }
     }

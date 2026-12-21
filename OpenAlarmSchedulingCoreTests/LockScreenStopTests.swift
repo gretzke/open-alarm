@@ -244,4 +244,27 @@ extension StopWithoutAppTests {
             XCTAssertEqual(Set(manager.requests.keys), ids)
         }
     }
+
+    func testLockedLegacySnoozeMigration() async throws {
+        for kind in [AlarmKind.repeating, .kept, .modified, .nap] {
+            let o = try await prepare(kind, age: 300)
+            try await ring(o, observed: false)
+            let date = try await snooze(o, observed: false)
+            var ref = try XCTUnwrap(references.reference(alarmKitID: o.id))
+            ref.isSnooze = nil
+            references.record(ref, alarmKitID: o.id)
+            let opened = launchStore()
+            for id in (o.alarm.activeOverride?.bridgeAlarmIDs ?? []).dropFirst() {
+                XCTAssertNil(references.reference(alarmKitID: id)?.isSnooze)
+            }
+            await opened.handleAppOpened()
+            if kind == .nap {
+                XCTAssertNil(references.reference(alarmKitID: o.id)?.isSnooze)
+            } else {
+                XCTAssertEqual(references.reference(alarmKitID: o.id)?.isSnooze, true)
+                try await changeSettings(Occurrence(kind: kind, alarm: o.alarm, store: opened))
+                assertRegistration(o, schedule: .fixed(date), settings: initialSettings)
+            }
+        }
+    }
 }
