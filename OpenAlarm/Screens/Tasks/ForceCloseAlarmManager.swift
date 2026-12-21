@@ -108,7 +108,7 @@ final class ForceCloseAlarmManager {
                 IntentDiagnostics.log(
                     "ForceClose schedule attempt id=\(newID.uuidString) parent=\(mainAlarm.id.uuidString) fireAt=\(Self.fireTimeFormatter.string(from: fireDate))"
                 )
-                try await alarmManager.schedule(id: newID, configuration: config)
+                try await alarmManager.scheduleAndRefreshWidget(id: newID, configuration: config)
                 IntentDiagnostics.log(
                     "ForceClose scheduled id=\(newID.uuidString) parent=\(mainAlarm.id.uuidString) fireAt=\(Self.fireTimeFormatter.string(from: fireDate))"
                 )
@@ -123,7 +123,7 @@ final class ForceCloseAlarmManager {
 
             guard generation == capturedGeneration else {
                 try? alarmManager.stop(id: newID)
-                try? alarmManager.cancel(id: newID)
+                try? alarmManager.cancelAndRefreshWidget(id: newID)
                 restoreCurrentAlertReference()
                 IntentDiagnostics.log(
                     "ForceClose cancel attempted id=\(newID.uuidString) parent=\(mainAlarm.id.uuidString) reason=stale-generation"
@@ -194,7 +194,7 @@ final class ForceCloseAlarmManager {
         // failed read counts as retained so the sweep keeps ownership.
         func attempt() {
             try? alarmManager.stop(id: id)
-            try? alarmManager.cancel(id: id)
+            try? alarmManager.cancelAndRefreshWidget(id: id)
         }
         func isRemoved() -> Bool {
             guard let runtime = try? alarmManager.alarms else { return false }

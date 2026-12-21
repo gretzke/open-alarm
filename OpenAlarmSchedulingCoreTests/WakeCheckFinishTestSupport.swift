@@ -14,7 +14,10 @@ final class FinishAlarmManager: AlarmManagerScheduling {
         case schedule(UUID), stop(UUID), cancel(UUID)
     }
 
-    private(set) var requests: [UUID: AlarmSchedulingRequest] = [:]
+    private(set) var registrationRevision = 0
+    private(set) var requests: [UUID: AlarmSchedulingRequest] = [:] {
+        didSet { registrationRevision += 1 }
+    }
     private(set) var calls: [Call] = []
     var alerting = Set<UUID>()
     var failCancelIDs = Set<UUID>()

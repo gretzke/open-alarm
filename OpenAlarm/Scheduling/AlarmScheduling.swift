@@ -114,3 +114,17 @@ protocol AlarmManagerScheduling: AnyObject {
     func stop(id: UUID) throws
     func cancel(id: UUID) throws
 }
+
+extension AlarmManagerScheduling {
+    // A save can publish before AlarmKit finishes writing. Read again after the
+    // attempt, even if a stop succeeded and the following cancel threw.
+    func scheduleAndRefreshWidget(id: UUID, configuration: AlarmSchedulingRequest) async throws {
+        defer { WidgetSnapshotPublisher.installed?.refresh() }
+        try await schedule(id: id, configuration: configuration)
+    }
+
+    func cancelAndRefreshWidget(id: UUID) throws {
+        defer { WidgetSnapshotPublisher.installed?.refresh() }
+        try cancel(id: id)
+    }
+}

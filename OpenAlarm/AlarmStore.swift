@@ -467,7 +467,7 @@ final class AlarmStore: ObservableObject {
         // Stop has already removed a pending bridge. Keep its reference for the challenge.
         for id in ids.subtracting(persistence.loadPendingDisarmAlarmIDs()) {
             try? alarmManager.stop(id: id)
-            try? alarmManager.cancel(id: id)
+            try? alarmManager.cancelAndRefreshWidget(id: id)
         }
     }
 
@@ -604,7 +604,7 @@ final class AlarmStore: ObservableObject {
 
         if let backstopID = BackstopSlotStore.clear(forParent: alarm.id, defaults: defaults) {
             try? alarmManager.stop(id: backstopID)
-            try? alarmManager.cancel(id: backstopID)
+            try? alarmManager.cancelAndRefreshWidget(id: backstopID)
         }
         LastRingtoneStore.clear(forAlarm: alarm.id, defaults: defaults)
 
@@ -698,7 +698,7 @@ final class AlarmStore: ObservableObject {
         if !enabled, let override = alarms[index].activeOverride {
             for bridgeID in override.bridgeAlarmIDs {
                 try? alarmManager.stop(id: bridgeID)
-                try? alarmManager.cancel(id: bridgeID)
+                try? alarmManager.cancelAndRefreshWidget(id: bridgeID)
             }
             alarms[index].activeOverride = nil
             alarms[index].nextTriggerOverrideDate = nil
@@ -1250,7 +1250,7 @@ final class AlarmStore: ObservableObject {
               alarms[index].changedWhileRunning, let override = alarms[index].activeOverride else { return }
         for id in override.bridgeAlarmIDs {
             try? alarmManager.stop(id: id)
-            try? alarmManager.cancel(id: id)
+            try? alarmManager.cancelAndRefreshWidget(id: id)
         }
         alarms[index].activeOverride = nil
         alarms[index].nextTriggerOverrideDate = nil
@@ -1428,7 +1428,6 @@ final class AlarmStore: ObservableObject {
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
         if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
             await reconcileLateWrite(alarmID: alarmID, reason: "late-backup", writeFailed: written == nil)
-            WidgetSnapshotPublisher.installed?.refresh()
         }
     }
 
@@ -1611,7 +1610,7 @@ final class AlarmStore: ObservableObject {
     @discardableResult
     private func cancelRegistration(id: UUID, reason: String?) -> Result<Void, Error> {
         do {
-            try alarmManager.cancel(id: id)
+            try alarmManager.cancelAndRefreshWidget(id: id)
             if let reason { IntentDiagnostics.alarm(.cancel, id: id, reason: reason, defaults: defaults) }
             return .success(())
         } catch {
@@ -1646,7 +1645,7 @@ final class AlarmStore: ObservableObject {
         }
 
         do {
-            try await alarmManager.schedule(id: id, configuration: configuration)
+            try await alarmManager.scheduleAndRefreshWidget(id: id, configuration: configuration)
             logSchedule()
         } catch {
             logSchedule(error: error)
@@ -1710,7 +1709,7 @@ final class AlarmStore: ObservableObject {
         if let alarm = alarms.first(where: { $0.id == parentID }),
            alarm.activeOverride?.bridgeAlarmIDs.contains(id) == true { return true }
         try? alarmManager.stop(id: id)
-        try? alarmManager.cancel(id: id)
+        try? alarmManager.cancelAndRefreshWidget(id: id)
         if alertReferenceStore.reference(alarmKitID: id) == reference {
             alertReferenceStore.clear(alarmKitID: id)
         }
@@ -1731,7 +1730,7 @@ final class AlarmStore: ObservableObject {
                     alarmKitID: id, expectedFireDate: date, ringtoneID: tone, parentAlarmID: parentID
                 )
                 do {
-                    try await alarmManager.schedule(id: id, configuration: config)
+                    try await alarmManager.scheduleAndRefreshWidget(id: id, configuration: config)
                     guard keepBridge(id, parentID: parentID, reference: reference) else { return }
                     persistLastScheduledRingtoneID(tone, for: parentID)
                     break
@@ -1740,7 +1739,7 @@ final class AlarmStore: ObservableObject {
                     if attempt == 1 {
                         Self.logger.warning("Bridge schedule failed for \(id), retrying: \((error as NSError).domain):\((error as NSError).code)")
                         try? alarmManager.stop(id: id)
-                        try? alarmManager.cancel(id: id)
+                        try? alarmManager.cancelAndRefreshWidget(id: id)
                     } else {
                         if alertReferenceStore.reference(alarmKitID: id) == reference {
                             alertReferenceStore.clear(alarmKitID: id)
@@ -2149,7 +2148,7 @@ final class AlarmStore: ObservableObject {
             guard !shouldKeep else { continue }
 
             try? alarmManager.stop(id: backstopID)
-            try? alarmManager.cancel(id: backstopID)
+            try? alarmManager.cancelAndRefreshWidget(id: backstopID)
             if BackstopSlotStore.backstopID(forParent: parentID, defaults: defaults) == backstopID {
                 BackstopSlotStore.clear(forParent: parentID, defaults: defaults)
             }
@@ -2178,7 +2177,7 @@ final class AlarmStore: ObservableObject {
         // failed read counts as retained so the sweep keeps ownership.
         func attempt() {
             try? alarmManager.stop(id: id)
-            try? alarmManager.cancel(id: id)
+            try? alarmManager.cancelAndRefreshWidget(id: id)
         }
         func isRemoved() -> Bool {
             guard let runtime = try? alarmManager.alarms else { return false }

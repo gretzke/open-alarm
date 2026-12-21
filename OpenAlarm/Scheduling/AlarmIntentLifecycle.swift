@@ -77,14 +77,14 @@ enum AlarmIntentLifecycle {
         }
         do {
             recordBackstop()
-            try await alarmManager.schedule(id: newID, configuration: config)
+            try await alarmManager.scheduleAndRefreshWidget(id: newID, configuration: config)
         } catch {
             IntentDiagnostics.log("StopIntent backstop schedule retry id=\(newID.uuidString) parent=\(alarm.id.uuidString) error=\((error as NSError).domain):\((error as NSError).code)")
             try? alarmManager.stop(id: newID)
-            try? alarmManager.cancel(id: newID)
+            try? alarmManager.cancelAndRefreshWidget(id: newID)
             do {
                 recordBackstop()
-                try await alarmManager.schedule(id: newID, configuration: config)
+                try await alarmManager.scheduleAndRefreshWidget(id: newID, configuration: config)
             } catch {
                 IntentDiagnostics.log("StopIntent backstop schedule failed id=\(newID.uuidString) parent=\(alarm.id.uuidString) error=\((error as NSError).domain):\((error as NSError).code)")
                 return
@@ -96,7 +96,7 @@ enum AlarmIntentLifecycle {
 
         if let previousBackstopID {
             try? alarmManager.stop(id: previousBackstopID)
-            try? alarmManager.cancel(id: previousBackstopID)
+            try? alarmManager.cancelAndRefreshWidget(id: previousBackstopID)
             IntentDiagnostics.log("StopIntent backstop previous cancelled id=\(previousBackstopID.uuidString) parent=\(alarm.id.uuidString)")
         }
 
@@ -114,7 +114,7 @@ enum AlarmIntentLifecycle {
                 BackstopSlotStore.clear(forParent: alarm.id, defaults: defaults)
             }
             try? alarmManager.stop(id: newID)
-            try? alarmManager.cancel(id: newID)
+            try? alarmManager.cancelAndRefreshWidget(id: newID)
             IntentDiagnostics.log("StopIntent backstop revoked after late write id=\(newID.uuidString) parent=\(alarm.id.uuidString) reason=cycle-ended")
         }
     }
@@ -152,7 +152,7 @@ enum AlarmIntentLifecycle {
         persistence.savePendingDisarmAlarmIDs(remaining)
         if let slot = BackstopSlotStore.clear(forParent: alarm.id, defaults: defaults) {
             try? alarmManager.stop(id: slot)
-            try? alarmManager.cancel(id: slot)
+            try? alarmManager.cancelAndRefreshWidget(id: slot)
         }
         var sessions = persistence.loadWakeCheckSessions()
         guard let session = sessions[alarm.id], session.deadlineAt <= .now else { return }
@@ -203,7 +203,7 @@ enum AlarmIntentLifecycle {
             )
         } else if let backstopID = BackstopSlotStore.clear(forParent: resolved.alarm.id, defaults: defaults) {
             try? alarmManager.stop(id: backstopID)
-            try? alarmManager.cancel(id: backstopID)
+            try? alarmManager.cancelAndRefreshWidget(id: backstopID)
             IntentDiagnostics.log("SnoozeIntent limit backstop cleared parent=\(resolved.alarm.id.uuidString) id=\(backstopID.uuidString) reason=no-protection")
         }
         await restoreRegularRing(
@@ -253,12 +253,12 @@ enum AlarmIntentLifecycle {
         if let backstopID = BackstopSlotStore.clear(forParent: napID, defaults: defaults) {
             IntentDiagnostics.log("NapDelete backstop cleared parent=\(napID.uuidString) id=\(backstopID.uuidString)")
             try? alarmManager.stop(id: backstopID)
-            try? alarmManager.cancel(id: backstopID)
+            try? alarmManager.cancelAndRefreshWidget(id: backstopID)
         }
 
         try? alarmManager.stop(id: napID)
         do {
-            try alarmManager.cancel(id: napID)
+            try alarmManager.cancelAndRefreshWidget(id: napID)
             IntentDiagnostics.alarm(.cancel, id: napID, reason: "nap-delete", defaults: defaults)
         } catch {
             IntentDiagnostics.alarm(.cancel, id: napID, reason: "nap-delete", error: error, defaults: defaults)
@@ -375,7 +375,7 @@ extension AlarmIntentLifecycle {
             let request = registration(alarm, shared)
             cancelForRestore(parentID, alarmManager: alarmManager, defaults: defaults)
             do {
-                try await alarmManager.schedule(id: parentID, configuration: request)
+                try await alarmManager.scheduleAndRefreshWidget(id: parentID, configuration: request)
                 IntentDiagnostics.alarm(.schedule, id: parentID, reason: "stop-rearm",
                                         at: alarm.trigger.diagnosticTime, defaults: defaults)
             } catch {
@@ -406,7 +406,7 @@ extension AlarmIntentLifecycle {
     ) {
         try? alarmManager.stop(id: id)
         do {
-            try alarmManager.cancel(id: id)
+            try alarmManager.cancelAndRefreshWidget(id: id)
             IntentDiagnostics.alarm(.cancel, id: id, reason: "stop-rearm", defaults: defaults)
         } catch {
             IntentDiagnostics.alarm(.cancel, id: id, reason: "stop-rearm", error: error, defaults: defaults)
