@@ -1898,8 +1898,13 @@ final class AlarmStore: ObservableObject {
 
     private func keepsRegistrationOnSettingsChange(_ alarm: UserAlarm) -> Bool {
         if hasDisarmInProgress(for: alarm) { return true }
+        // SnoozeIntent can register the snooze before the store reloads it.
+        if let saved = persistence.loadUserAlarms().first(where: { $0.id == alarm.id }),
+           saved.snoozeCount > alarm.snoozeCount { return true }
         if case .alerting = runtimePhases[alarm.id] { return true }
-        return isRegistrationInFlight(alarm.id, snoozeInFlight: false, now: .now)
+        // A nap stores its snooze date as the trigger, so rescheduling keeps that time.
+        let snoozeInFlight = alarm.snoozeCount > 0 && !alarm.isNap
+        return isRegistrationInFlight(alarm.id, snoozeInFlight: snoozeInFlight, now: .now)
     }
 
     private func hasDisarmInProgress(for alarm: AlarmDefinition) -> Bool {

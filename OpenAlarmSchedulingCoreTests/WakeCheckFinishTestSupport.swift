@@ -301,7 +301,9 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
     }
 
     @discardableResult
-    func snooze(_ occurrence: Occurrence, duringGap: (() async throws -> Void)? = nil) async throws -> Date {
+    func snooze(
+        _ occurrence: Occurrence, observed: Bool = true, duringGap: (() async throws -> Void)? = nil
+    ) async throws -> Date {
         let id = occurrence.id
         XCTAssertTrue(manager.alerting.contains(id))
         var alarm = try XCTUnwrap(persistence.loadUserAlarms().first)
@@ -320,8 +322,10 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         try? manager.cancel(id: id)
         try await duringGap?()
         try await register(alarm, id: id, date: date, schedule: .fixed(date), settings: settings)
-        await occurrence.store.handleAppOpened()
-        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, alarm.snoozeCount)
+        if observed {
+            await occurrence.store.handleAppOpened()
+            XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, alarm.snoozeCount)
+        }
         assertRegistration(occurrence, schedule: .fixed(date), settings: settings, tone: initialSettings.ringtoneID)
         return date
     }
@@ -463,7 +467,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             expected = .runtimeSchedule(for: alarm)
         } else {
             var draft = AlarmDraft(alarm: alarm)
-            draft.time = Date.now.addingTimeInterval(7200)
+            draft.time = Date.now.addingTimeInterval(alarm.snoozeCount > 0 ? 30 * 60 : 7200)
             try await store.updateAlarm(alarm, with: draft)
             let calendar = Calendar.autoupdatingCurrent
             expected = .relative(
@@ -514,6 +518,18 @@ extension ActiveOccurrenceTestCase {
         XCTAssertEqual(references.reference(alarmKitID: id), reference, file: file, line: line)
         assertRegistration(occurrence, schedule: schedule, settings: registeredWith ?? initialSettings,
                            tone: initialSettings.ringtoneID, file: file, line: line)
+    }
+
+    func checkSnoozeBeforeReload(_ kind: AlarmKind) async throws {
+        let occurrence = try await prepare(kind)
+        try await ring(occurrence, observed: false)
+        let date = try await snooze(occurrence, observed: false)
+        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 0)
+        XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, 1)
+        try await checkPreserved(occurrence, schedule: .fixed(date), alerting: false)
+        await occurrence.store.handleAppOpened()
+        XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 1)
+        try await finish(occurrence)
     }
 
     func checkSettingsAfterRearm(_ occurrence: Occurrence, toggle: Bool) async throws {
