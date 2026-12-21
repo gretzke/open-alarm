@@ -4,8 +4,12 @@ import XCTest
 
 @MainActor
 final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
-    private func checkRecovery(_ occurrence: Occurrence) async throws {
-        XCTAssertTrue(manager.requests.isEmpty)
+    private func checkRecovery(_ occurrence: Occurrence, restoredOnOpen: Bool = false) async throws {
+        if restoredOnOpen {
+            assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm), settings: initialSettings)
+        } else {
+            XCTAssertTrue(manager.requests.isEmpty)
+        }
         XCTAssertTrue(occurrence.store.alarms.first?.isEnabled == true)
         let start = manager.calls.count
         try await changeSettings(occurrence)
@@ -85,7 +89,9 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         let start = manager.calls.count
         try await changeSettings(occurrence)
         manager.failScheduleID = nil
-        XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .schedule(id) }.count, 2)
+        XCTAssertEqual(Array(manager.calls.dropFirst(start)), [
+            .stop(id), .cancel(id), .schedule(id), .stop(id), .cancel(id), .schedule(id)
+        ])
         XCTAssertNil(references.reference(alarmKitID: id))
         // Older versions left the reference behind after a failed settings change.
         references.record(try XCTUnwrap(attempted), alarmKitID: id)
@@ -117,7 +123,7 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         try await failSnooze(occurrence)
         await occurrence.store.handleAppOpened()
         XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 0)
-        assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm), settings: initialSettings)
+        try await checkRecovery(occurrence, restoredOnOpen: true)
     }
 
     func testFailedSettingsAfterFailedSnoozeNearNextAlarm() async throws {
@@ -133,7 +139,9 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         let start = manager.calls.count
         try await changeSettings(occurrence)
         manager.failScheduleID = nil
-        XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .schedule(id) }.count, 2)
+        XCTAssertEqual(Array(manager.calls.dropFirst(start)), [
+            .stop(id), .cancel(id), .schedule(id), .stop(id), .cancel(id), .schedule(id)
+        ])
         try await checkRecovery(occurrence)
         let next = try XCTUnwrap(references.reference(alarmKitID: id))
         XCTAssertLessThan(next.expectedFireDate.timeIntervalSinceNow, 65 * 60)
@@ -182,7 +190,7 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
         try manager.cancel(id: occurrence.id)
         await occurrence.store.handleAppOpened()
         XCTAssertEqual(occurrence.store.alarms.first?.snoozeCount, 0)
-        assertRegistration(occurrence, schedule: .runtimeSchedule(for: occurrence.alarm), settings: initialSettings)
+        try await checkRecovery(occurrence, restoredOnOpen: true)
     }
 }
 

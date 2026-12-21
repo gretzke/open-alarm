@@ -6,10 +6,12 @@ import XCTest
 final class RungTodayTests: ActiveOccurrenceTestCase {
     let calendar = Calendar.autoupdatingCurrent
     var checks = false
+    var withTasks = true
 
     override var initialSettings: SharedAlarmSettings {
         var settings = super.initialSettings
         settings.wakeUpCheckEnabled = checks
+        if !withTasks { settings.tasks = [] }
         return settings
     }
 
@@ -32,18 +34,25 @@ final class RungTodayTests: ActiveOccurrenceTestCase {
         XCTAssertEqual(BridgeDateCalculator.nextRunDate(for: saved, after: now), next, line: line)
         if weekly {
             XCTAssertNil(saved.activeOverride, line: line)
-            assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: effectiveDefaults(o))
+            assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: effectiveDefaults(o), id: saved.id)
         } else {
             XCTAssertNil(manager.requests[saved.id], line: line)
-            let bridges = try XCTUnwrap(saved.activeOverride?.bridgeAlarmIDs, line: line)
+            let ids = try XCTUnwrap(saved.activeOverride?.bridgeAlarmIDs, line: line)
+            let bridges = ids.filter { manager.requests[$0] != nil }
             XCTAssertEqual(bridges.count, 5, line: line)
-            assertRegistration(o, schedule: .fixed(expected), settings: effectiveDefaults(o), id: bridges[0])
+            let backstop = BackstopSlotStore.backstopID(forParent: saved.id, defaults: defaults)
+            XCTAssertEqual(Set(manager.requests.keys.filter { $0 != backstop }), Set(bridges), line: line)
+            assertRegistration(o, schedule: .fixed(expected), settings: effectiveDefaults(o), id: try XCTUnwrap(bridges.first))
         }
     }
 
-    private func today(_ kind: AlarmKind = .repeating) async throws -> Occurrence {
+    private func requireRoomToday() throws {
         try XCTSkipUnless(calendar.isDateInToday(.now.addingTimeInterval(-1200))
                           && calendar.isDateInToday(.now.addingTimeInterval(1200)), "Needs room on both sides of now")
+    }
+
+    private func today(_ kind: AlarmKind = .repeating) async throws -> Occurrence {
+        try requireRoomToday()
         return try await prepare(kind)
     }
 
@@ -315,27 +324,113 @@ final class RungTodayTests: ActiveOccurrenceTestCase {
         try assertNext(o, days: 0, weekly: true)
     }
 
-    func testRestoreAfterAnchorOrLastBridge() async throws {
-        for last in [false, true] {
-            let o = try await completed()
+    func testEditBeforeCheckWithAndWithoutTasks() async throws {
+        checks = true
+        for tasks in [true, false] {
+            withTasks = tasks
+            let o = try await today()
+            try await ring(o, observed: false)
+            if tasks { try await stopForTasks(o) }
             try await edit(o)
-            var alarm = try XCTUnwrap(o.store.alarms.first)
-            let ids = try XCTUnwrap(alarm.activeOverride?.bridgeAlarmIDs)
-            alarm.activeOverride?.restoreAnchorDate = .now.addingTimeInterval(-60)
+            if !tasks {
+                try await performStopIntent(o.id)
+                try assertNext(o, days: 1, weekly: false)
+            }
+            let store = tasks ? o.store : launchStore()
+            if !tasks { await store.handleAppOpened() }
+            await store.completeDisarmChallenge(for: o.id)
+            XCTAssertNotNil(store.wakeCheckSessions[o.id])
+            XCTAssertEqual(store.alarms.first?.activeOverride?.bridgeAlarmIDs.count, 5)
+            await store.confirmWakeUpCheck(for: o.id)
+            try assertNext(o, days: 1, weekly: false)
+            await launchStore().handleAppOpened()
+            try assertNext(o, days: 1, weekly: false)
+        }
+    }
+
+    func testCheckBackupAfterEditDuringTasks() async throws {
+        checks = true
+        let o = try await today()
+        try await ring(o)
+        try await stopForTasks(o)
+        try await edit(o)
+        await o.store.completeDisarmChallenge(for: o.id)
+        var sessions = persistence.loadWakeCheckSessions()
+        let backup = try XCTUnwrap(sessions[o.id]?.backupID)
+        sessions[o.id]?.deadlineAt = .now.addingTimeInterval(-1)
+        persistence.saveWakeCheckSessions(sessions)
+        manager.alerting.insert(backup)
+        try await performStopIntent(backup)
+        try assertNext(o, days: 1, weekly: false)
+    }
+
+    func testClosedStopAfterEditingRingingBridgeOrSnoozingAgain() async throws {
+        withTasks = false
+        for kind in [AlarmKind.modified, .repeating] {
+            let o = try await today(kind)
+            try await ring(o, observed: false)
+            if kind == .repeating { try await snooze(o, observed: false) }
+            try await edit(o)
+            if kind == .modified {
+                XCTAssertTrue(manager.alerting.contains(o.id))
+                XCTAssertTrue(try XCTUnwrap(o.store.alarms.first?.activeOverride).bridgeAlarmIDs.contains(o.id))
+            } else {
+                try await ring(o, observed: false)
+                try await snooze(o, observed: false)
+                XCTAssertEqual(manager.requests.count, 6)
+                try await ring(o, observed: false)
+            }
+            try await performStopIntent(o.id)
+            try assertNext(o, days: 1, weekly: false)
+            let reopened = launchStore()
+            await reopened.handleAppOpened()
+            await reopened.completeDisarmChallenge(for: o.alarm.id)
+            let calls = manager.calls
+            await reopened.handleAppOpened()
+            XCTAssertEqual(manager.calls, calls)
+            try assertNext(o, days: 1, weekly: false)
+            XCTAssertEqual(try persistence.widgetSnapshot(registrations: manager.alarms, now: .now).rows.first?.state, .on)
+        }
+    }
+
+    func testThreeEditsDuringOneRingEndingInPast() async throws {
+        withTasks = false
+        let o = try await today()
+        try await ring(o, observed: false)
+        try await edit(o)
+        try await edit(o, minutes: 12)
+        XCTAssertTrue(manager.alerting.contains(o.id))
+        XCTAssertEqual(manager.requests.count, 6)
+        try await edit(o, minutes: -10)
+        try await performStopIntent(o.id)
+        try assertNext(o, days: 1, weekly: true)
+        XCTAssertEqual(manager.requests.count, 1)
+    }
+
+    func testRestoreAfterAnchorOrLastBridge() async throws {
+        try requireRoomToday()
+        withTasks = false
+        for last in [false, true] {
+            // The skipped time or the fifth daily bridge passed a minute ago.
+            let first = try XCTUnwrap(calendar.date(byAdding: .day, value: last ? -4 : 1, to: .now.addingTimeInterval(-60)))
+            let o = try await prepare(.modified, age: -first.timeIntervalSinceNow, overrideKind: .skipNext)
+            let alarm = o.alarm
+            let override = try XCTUnwrap(alarm.activeOverride)
             XCTAssertTrue(persistence.updateUserAlarms { stored in
-                guard let index = stored.firstIndex(where: { $0.id == o.id }) else { return }
-                stored[index].activeOverride = alarm.activeOverride
+                guard let index = stored.firstIndex(where: { $0.id == alarm.id }) else { return }
+                stored[index].isEnabled = true
             })
+            LastRingStore.record(override.restoreAnchorDate.addingTimeInterval(-60), for: alarm.id, defaults: defaults)
             if last {
-                for id in ids { try makeDue(id) }
-                for id in ids.dropLast() { try manager.cancel(id: id) }
-                let id = try XCTUnwrap(ids.last)
+                for id in override.bridgeAlarmIDs.dropLast() { try manager.cancel(id: id) }
+                let id = try XCTUnwrap(override.bridgeAlarmIDs.last)
                 manager.alerting.insert(id)
                 try await performStopIntent(id)
             } else {
                 await o.store.handleAppOpened()
             }
-            try assertNext(o, days: 0, weekly: true)
+            try assertNext(o, days: 1, weekly: true)
+            XCTAssertEqual(Set(manager.requests.keys), [alarm.id])
         }
     }
 }
