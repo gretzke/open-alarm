@@ -388,4 +388,43 @@ final class BridgeClockChangeTests: XCTestCase {
         let daily = rebuild(after: date(3, 26, 4), days: AlarmWeekday.allCases)
         XCTAssertEqual(daily, [date(3, 27), date(3, 28, 3, 0), date(3, 29), date(3, 30), date(3, 31)])
     }
+
+    func testNuukGapEndsAtMidnight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Nuuk"))
+        func march(_ day: Int, _ hour: Int = 23, _ minute: Int = 30) -> Date {
+            calendar.date(from: DateComponents(year: 2027, month: 3, day: day, hour: hour, minute: minute))!
+        }
+        let result = BridgeDateCalculator.bridgeDates(
+            hour: 23, minute: 30, repeatDays: AlarmWeekday.allCases, overrideKind: .skipNext,
+            modifiedTime: nil, referenceDate: march(26, 20, 0), calendar: calendar
+        )
+        XCTAssertEqual(result.restoreAnchorDate, march(26))
+        XCTAssertEqual(result.bridgeDates, [march(28, 0, 0), march(28), march(29), march(30), march(31)])
+
+        // Saturday's midnight replacement still belongs to the Saturday stream.
+        let saturdays = BridgeDateCalculator.rebuiltBridgeDates(
+            hour: 23, minute: 30, repeatDays: [.saturday],
+            override: OverrideState(kind: .skipNext, bridgeAlarmIDs: [], restoreAnchorDate: march(20)),
+            nextTriggerOverrideDate: nil, referenceDate: march(26, 20, 0), calendar: calendar
+        )
+        XCTAssertEqual(saturdays[0], march(28, 0, 0))
+        let nextSaturday = DateComponents(year: 2027, month: 4, day: 3, hour: 23, minute: 30)
+        XCTAssertEqual(saturdays[1], try XCTUnwrap(calendar.date(from: nextSaturday)))
+    }
+
+    func testLordHoweHalfHourGap() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Australia/Lord_Howe"))
+        let start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-10-01T17:26:38Z"))
+        func october(_ day: Int, _ minute: Int = 13) -> Date {
+            calendar.date(from: DateComponents(year: 2027, month: 10, day: day, hour: 2, minute: minute))!
+        }
+        let dates = BridgeDateCalculator.rebuiltBridgeDates(
+            hour: 2, minute: 13, repeatDays: AlarmWeekday.allCases,
+            override: OverrideState(kind: .skipNext, bridgeAlarmIDs: [], restoreAnchorDate: october(2)),
+            nextTriggerOverrideDate: nil, referenceDate: start, calendar: calendar
+        )
+        XCTAssertEqual(dates, [october(3, 30), october(4), october(5), october(6), october(7)])
+    }
 }

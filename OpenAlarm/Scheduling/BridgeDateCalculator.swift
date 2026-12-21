@@ -142,39 +142,43 @@ enum BridgeDateCalculator {
     ) -> [Date] {
         var dates: [Date] = []
 
-        // Matching weekday and time together can skip a spring-forward Sunday.
-        // Resolve the time on each date so the gap does not shift later weeks.
-        func occurrence(daysFrom date: Date, offset: Int) -> Date? {
-            guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: date)) else {
-                return nil
+        // A gap can end at midnight. Advance from the intended day even if
+        // the first valid time belongs to the following calendar day.
+        typealias Occurrence = (day: Date, fire: Date)
+        func occurrence(daysFrom date: Date, offset: Int) -> Occurrence? {
+            guard let target = calendar.date(byAdding: .day, value: offset, to: date),
+                  let day = calendar.dateInterval(of: .day, for: target) else { return nil }
+            if let fire = calendar.date(
+                bySettingHour: hour, minute: minute, second: 0, of: day.start,
+                matchingPolicy: .strict, repeatedTimePolicy: .first, direction: .forward
+            ), fire >= day.start, fire < day.end {
+                return (day.start, fire)
             }
-            return calendar.date(
-                bySettingHour: hour, minute: minute, second: 0, of: day,
-                matchingPolicy: .nextTime, repeatedTimePolicy: .first, direction: .forward
-            )
+            guard let transition = calendar.timeZone.nextDaylightSavingTimeTransition(
+                after: day.start.addingTimeInterval(-1)
+            ), transition <= day.end else { return nil }
+            return (day.start, transition)
         }
 
-        let startWeekday = calendar.component(.weekday, from: referenceDate)
-        var nextPerDay: [(weekday: AlarmWeekday, date: Date)] = repeatDays.compactMap { weekday in
+        let startDay = calendar.startOfDay(for: referenceDate)
+        let startWeekday = calendar.component(.weekday, from: startDay)
+        var nextPerDay: [Occurrence] = repeatDays.compactMap { weekday in
             let offset = (weekday.rawValue - startWeekday + 7) % 7
-            guard let candidate = occurrence(daysFrom: referenceDate, offset: offset) else { return nil }
-            if candidate > referenceDate { return (weekday, candidate) }
-            guard let nextWeek = occurrence(daysFrom: candidate, offset: 7) else { return nil }
-            return (weekday, nextWeek)
+            guard let candidate = occurrence(daysFrom: startDay, offset: offset) else { return nil }
+            if candidate.fire > referenceDate { return candidate }
+            return occurrence(daysFrom: candidate.day, offset: 7)
         }
 
         while dates.count < count {
-            guard let minIndex = nextPerDay.indices.min(by: { nextPerDay[$0].date < nextPerDay[$1].date }) else {
+            guard let index = nextPerDay.indices.min(by: { nextPerDay[$0].fire < nextPerDay[$1].fire }) else {
                 break
             }
-
-            let earliest = nextPerDay[minIndex]
-            dates.append(earliest.date)
-
-            if let nextWeek = occurrence(daysFrom: earliest.date, offset: 7) {
-                nextPerDay[minIndex] = (earliest.weekday, nextWeek)
+            let earliest = nextPerDay[index]
+            if earliest.fire > (dates.last ?? referenceDate) { dates.append(earliest.fire) }
+            if let nextWeek = occurrence(daysFrom: earliest.day, offset: 7) {
+                nextPerDay[index] = nextWeek
             } else {
-                nextPerDay.remove(at: minIndex)
+                nextPerDay.remove(at: index)
             }
         }
 
