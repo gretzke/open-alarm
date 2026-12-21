@@ -766,12 +766,14 @@ final class AlarmStore: ObservableObject {
         settingsRescheduleTask = Task { @MainActor [weak self, previousTask] in
             await previousTask?.value
             guard let self else { return }
-            for alarm in self.alarms where alarm.isEnabled && !alarm.isPaused {
-                if case .useDefault = alarm.settingsMode {
-                    // Skip naps that have their own nap defaults
-                    if alarm.isNap, self.napDefaultSharedSettings != nil { continue }
-                    await self.forceRescheduleAlarm(alarm)
-                }
+            let alarmIDs = self.alarms.map(\.id)
+            for alarmID in alarmIDs {
+                guard let alarm = self.alarms.first(where: { $0.id == alarmID }),
+                      alarm.isEnabled, !alarm.isPaused,
+                      case .useDefault = alarm.settingsMode else { continue }
+                // Skip naps that have their own nap defaults
+                if alarm.isNap, self.napDefaultSharedSettings != nil { continue }
+                await self.forceRescheduleAlarm(alarm)
             }
         }
     }
@@ -834,10 +836,12 @@ final class AlarmStore: ObservableObject {
         settingsRescheduleTask = Task { @MainActor [weak self, previousTask] in
             await previousTask?.value
             guard let self else { return }
-            for alarm in self.alarms where alarm.isEnabled && alarm.isNap && !alarm.isPaused {
-                if case .useDefault = alarm.settingsMode {
-                    await self.forceRescheduleAlarm(alarm)
-                }
+            let alarmIDs = self.alarms.map(\.id)
+            for alarmID in alarmIDs {
+                guard let alarm = self.alarms.first(where: { $0.id == alarmID }),
+                      alarm.isEnabled, alarm.isNap, !alarm.isPaused,
+                      case .useDefault = alarm.settingsMode else { continue }
+                await self.forceRescheduleAlarm(alarm)
             }
         }
     }
@@ -1386,10 +1390,6 @@ final class AlarmStore: ObservableObject {
         let currentBridgeIDs = alarms.first(where: { $0.id == alarm.id })?.activeOverride?.bridgeAlarmIDs ?? []
         let bridgeIDsToCancel = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
             .union(currentBridgeIDs)
-        if hasWakeCheckSession {
-            markWakeCheckSessionModified(for: alarm.id)
-        }
-
         if let override = alarm.activeOverride {
             // Cancel all existing bridge alarms
             for bridgeID in bridgeIDsToCancel {

@@ -257,7 +257,8 @@ final class WakeCheckMidSessionModificationTests: XCTestCase {
         await store.forceRescheduleAlarm(alarm)
 
         XCTAssertFalse(manager.touchedIDs.contains(alarm.id))
-        XCTAssertTrue(store.wakeCheckSessions[alarm.id]?.modifiedDuringSession == true)
+        // A settings change is not an edit of the alarm.
+        XCTAssertTrue(store.wakeCheckSessions[alarm.id]?.modifiedDuringSession == false)
     }
 
     func testRebuildRuntimePhasesHealsAwaitingWakeCheckWithoutSession() async {
