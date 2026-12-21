@@ -16,11 +16,11 @@ enum SchedulingConstants {
     static let disarmBackstopSeconds: TimeInterval = 30
     /// How long a past firing registration remains resolvable after its AlarmKit ID is no longer active.
     static let referenceRetentionSeconds: TimeInterval = 24 * 60 * 60
-    /// Window in which a due bridge may be ringing before StopIntent writes its pending-disarm ID.
+    /// A due primary or bridge registration may be ringing during this window
+    /// before StopIntent writes its pending-disarm ID.
     static let dueBridgeGraceSeconds: TimeInterval = 15 * 60
-    /// Forward window in which a future-dated bridge reference means a snoozed
-    /// instance in flight (snooze durations go up to 60 minutes) rather than a
-    /// sibling occurrence.
+    /// With a positive snooze count, a primary or bridge reference in this
+    /// forward window can identify a pending snooze of up to 60 minutes.
     static let snoozedBridgeHorizonSeconds: TimeInterval = 65 * 60
     /// Minimum wake-check grace extension when opening from a notification tap.
     static let wakeCheckGraceMinimumSeconds: TimeInterval = 60

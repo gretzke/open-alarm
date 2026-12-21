@@ -1515,7 +1515,7 @@ final class AlarmStore: ObservableObject {
                 )
             }
         } else if !hasWakeCheckSession {
-            guard alarm.isRepeating || !hasDisarmInProgress(for: alarm) else { return }
+            guard alarm.isRepeating || !keepsRegistrationOnSettingsChange(alarm) else { return }
 
             try? alarmManager.stop(id: alarm.id)
             let replaced = cancelRegistration(id: alarm.id, reason: nil)
@@ -1887,6 +1887,21 @@ final class AlarmStore: ObservableObject {
         return nil
     }
 
+    private func isRegistrationInFlight(_ alarmKitID: UUID, snoozeInFlight: Bool, now: Date) -> Bool {
+        guard let reference = alertReferenceStore.reference(alarmKitID: alarmKitID) else { return false }
+        let sinceFire = now.timeIntervalSince(reference.expectedFireDate)
+        if sinceFire >= 0 {
+            return sinceFire < SchedulingConstants.dueBridgeGraceSeconds
+        }
+        return snoozeInFlight && sinceFire > -SchedulingConstants.snoozedBridgeHorizonSeconds
+    }
+
+    private func keepsRegistrationOnSettingsChange(_ alarm: UserAlarm) -> Bool {
+        if hasDisarmInProgress(for: alarm) { return true }
+        if case .alerting = runtimePhases[alarm.id] { return true }
+        return isRegistrationInFlight(alarm.id, snoozeInFlight: false, now: .now)
+    }
+
     private func hasDisarmInProgress(for alarm: AlarmDefinition) -> Bool {
         if alarm.lifecycleState == .awaitingDisarmChallenge || disarmPresentation?.id == alarm.id { return true }
         if case .awaitingDisarmChallenge = runtimePhases[alarm.id] { return true }
@@ -2118,12 +2133,7 @@ final class AlarmStore: ObservableObject {
             // restore for the backward window; that delay is accepted.
             let snoozeInFlight = alarm.snoozeCount > 0
             let hasBridgeCycleInFlight = override.bridgeAlarmIDs.contains { bridgeID in
-                guard let reference = alertReferenceStore.reference(alarmKitID: bridgeID) else { return false }
-                let sinceFire = now.timeIntervalSince(reference.expectedFireDate)
-                if sinceFire >= 0 {
-                    return sinceFire < SchedulingConstants.dueBridgeGraceSeconds
-                }
-                return snoozeInFlight && sinceFire > -SchedulingConstants.snoozedBridgeHorizonSeconds
+                isRegistrationInFlight(bridgeID, snoozeInFlight: snoozeInFlight, now: now)
             }
             guard !hasBridgeCycleInFlight else {
                 continue

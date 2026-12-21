@@ -497,3 +497,32 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         }
     }
 }
+
+extension ActiveOccurrenceTestCase {
+    func checkPreserved(
+        _ occurrence: Occurrence, schedule: AlarmSchedule, change: Change = .defaults,
+        alerting: Bool, registeredWith: SharedAlarmSettings? = nil,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let id = occurrence.id
+        let reference = try XCTUnwrap(references.reference(alarmKitID: id))
+        let start = manager.calls.count
+        try await changeSettings(occurrence, change)
+        XCTAssertEqual(Array(manager.calls.dropFirst(start)), [], "Settings replaced the active registration",
+                       file: file, line: line)
+        XCTAssertEqual(manager.alerting.contains(id), alerting, "Ring state changed", file: file, line: line)
+        XCTAssertEqual(references.reference(alarmKitID: id), reference, file: file, line: line)
+        assertRegistration(occurrence, schedule: schedule, settings: registeredWith ?? initialSettings,
+                           tone: initialSettings.ringtoneID, file: file, line: line)
+    }
+
+    func checkSettingsAfterRearm(_ occurrence: Occurrence, toggle: Bool) async throws {
+        try await rearm(occurrence, toggle: toggle)
+        let id = occurrence.id
+        let rearmed = try XCTUnwrap(occurrence.store.alarms.first)
+        let start = manager.calls.count
+        try await changeSettings(occurrence)
+        XCTAssertEqual(Array(manager.calls.dropFirst(start)), [.stop(id), .cancel(id), .schedule(id)])
+        assertRegistration(occurrence, schedule: .runtimeSchedule(for: rearmed), settings: effectiveDefaults(occurrence))
+    }
+}
