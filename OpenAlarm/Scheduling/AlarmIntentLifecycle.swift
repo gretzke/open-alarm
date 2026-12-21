@@ -173,6 +173,9 @@ enum AlarmIntentLifecycle {
         guard sessions[alarm.id] == session else { return }
         if let backup = session.separateBackupID {
             cancelForRestore(backup, alarmManager: alarmManager, defaults: defaults)
+            if (try? alarmManager.alarms.contains { $0.id == backup }) != false {
+                cancelForRestore(backup, alarmManager: alarmManager, defaults: defaults)
+            }
         }
         #if os(iOS)
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [session.notificationID])

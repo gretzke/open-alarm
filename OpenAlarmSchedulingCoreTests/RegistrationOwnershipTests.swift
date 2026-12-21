@@ -34,3 +34,46 @@ extension StopWithoutAppTests {
         XCTAssertEqual(try manager.alarms.first { $0.id == o.id }?.schedule, .fixed(date))
     }
 }
+
+extension StopWithoutAppTests {
+    func failFirstCancel(of target: UUID) {
+        manager.onCancel = { [unowned self] id in
+            guard id == target else { return }
+            if manager.failCancelIDs.remove(id) != nil { manager.onCancel = nil }
+            else { manager.failCancelIDs.insert(id) }
+        }
+    }
+
+    func testRound4OneFailedCancelBackupAfterDelete() async throws {
+        for convert in [false, true] {
+            check = true
+            visible = false
+            let o = try await prepare(.kept)
+            try await ring(o, observed: false)
+            try await snooze(o, observed: false)
+            var draft = AlarmDraft(alarm: try XCTUnwrap(persistence.loadUserAlarms().first))
+            draft.time = .now.addingTimeInterval(3600)
+            try await o.store.updateAlarm(o.alarm, with: draft)
+            try await ring(o, observed: false)
+            try await performStopIntent(o.id)
+            let store = await openChallenge(o.id)
+            await store.completeDisarmChallenge(for: o.id)
+            let backup = try XCTUnwrap(manager.requests.first { if case .wakeCheckBackup = $0.value { true } else { false } }?.key)
+            failFirstCancel(of: backup)
+            let start = manager.calls.count
+            if convert {
+                draft.repeatDays = Set(AlarmWeekday.allCases)
+                try await store.updateAlarm(o.alarm, with: draft)
+            } else {
+                await store.confirmWakeUpCheck(for: o.id)
+            }
+            XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .cancel(backup) }.count, 2)
+            XCTAssertNil(manager.requests[backup])
+            let row = try XCTUnwrap(store.regularAlarmPresentations.first)
+            XCTAssertTrue(row.isInteractive)
+            store.deleteAlarm(row.alarm)
+            XCTAssertTrue(persistence.loadUserAlarms().isEmpty)
+            XCTAssertTrue(manager.requests.isEmpty, "Orphan backup after delete. Convert = \(convert), \(manager.requests.keys)")
+        }
+    }
+}

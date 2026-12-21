@@ -278,6 +278,7 @@ extension StopWithoutAppTests {
             await store.completeDisarmChallenge(for: o.id)
             let previousBackup = try XCTUnwrap(store.wakeCheckSessions[o.id]?.backupID)
             XCTAssertNotEqual(previousBackup, o.id)
+            failFirstCancel(of: previousBackup)
             try passArmedDate()
             visible = false
             try await ring(o, observed: false)
@@ -460,6 +461,7 @@ extension StopWithoutAppTests {
             visible = false
             try await ring(o, observed: false)
             try await snooze(o, observed: false)
+            failFirstCancel(of: id)
         }
         await store.completeDisarmChallenge(for: o.id)
         XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
@@ -484,6 +486,7 @@ extension StopWithoutAppTests {
             visible = false
             try await ring(o, observed: false)
             try await snooze(o, observed: false)
+            failFirstCancel(of: id)
         }
         let d = await store.applyWakeUpCheckGracePeriodIfNeeded(for: o.id)
         XCTAssertNotNil(d)

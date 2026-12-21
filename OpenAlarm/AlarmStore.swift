@@ -1091,7 +1091,9 @@ final class AlarmStore: ObservableObject {
             return registrations.first { $0.id == alarmID }?.schedule?.isRecurring == true
         }()
         let armedEdit = alarms.first { $0.id == alarmID }?.hasArmedEdit == true
-        if session.separateBackupID != nil || (!keepWeekly && !armedEdit) {
+        if let backup = session.separateBackupID {
+            _ = cancelAuxiliaryRegistration(id: backup)
+        } else if !keepWeekly && !armedEdit {
             try? alarmManager.stop(id: session.backupID)
             cancelRegistration(id: session.backupID, reason: reason)
         }
@@ -1180,7 +1182,7 @@ final class AlarmStore: ObservableObject {
                     )
                     if let backup = session.separateBackupID,
                        persistence.loadWakeCheckSessions()[alarmID]?.separateBackupID != backup {
-                        cancelRegistration(id: backup, reason: "late-grace")
+                        _ = cancelAuxiliaryRegistration(id: backup)
                     }
                 }
 
@@ -1482,7 +1484,7 @@ final class AlarmStore: ObservableObject {
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
         if let backup = session.separateBackupID {
             if persistence.loadWakeCheckSessions()[alarmID]?.separateBackupID != backup {
-                cancelRegistration(id: backup, reason: "late-backup")
+                _ = cancelAuxiliaryRegistration(id: backup)
             }
         } else if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
             await reconcileLateWrite(alarmID: alarmID, reason: "late-backup", writeFailed: written == nil)
@@ -2309,6 +2311,7 @@ final class AlarmStore: ObservableObject {
         for (alarmID, session) in wakeCheckSessions {
             let alarmExists = alarms.contains { $0.id == alarmID }
             if !alarmExists {
+                if let backup = session.separateBackupID { _ = cancelAuxiliaryRegistration(id: backup) }
                 wakeCheckSessions.removeValue(forKey: alarmID)
                 wakeCheckNotificationService.cancelNotification(id: session.notificationID)
                 cleaned = true
