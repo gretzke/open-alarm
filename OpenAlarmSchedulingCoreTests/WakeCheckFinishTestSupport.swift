@@ -467,14 +467,24 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
 
     // Mirror the resolved path in StopIntent.perform up to the app notification.
     // Backstops pass the parent ID, even though a different registration is ringing.
-    func performStopIntent(_ id: UUID) async throws {
+    func performStopIntent(_ registrationID: UUID) async throws {
+        let id: UUID
+        let isAuxiliary: Bool
+        switch manager.requests[registrationID] {
+        case .forceClose(let parent, _, _, _), .wakeCheckBackup(let parent, _, _, _):
+            id = parent.id
+            isAuxiliary = true
+        default:
+            id = registrationID
+            isAuxiliary = false
+        }
         var pending = persistence.loadPendingDisarmAlarmIDs()
         pending.insert(id)
         persistence.savePendingDisarmAlarmIDs(pending)
         let resolved = try XCTUnwrap(AlarmIntentLifecycle.resolveParentAlarm(
             for: id, in: persistence.loadUserAlarms(), persistence: persistence, alertReferenceStore: references
         ))
-        AlarmIntentLifecycle.recordRing(id, for: resolved.alarm, alarmManager: manager, defaults: defaults)
+        AlarmIntentLifecycle.recordRing(id, for: resolved.alarm, alarmManager: manager, defaults: defaults, isAuxiliary: isAuxiliary)
         try? manager.stop(id: id)
         let parentID = resolved.alarm.id
         let previous = BackstopSlotStore.backstopID(forParent: parentID, defaults: defaults)

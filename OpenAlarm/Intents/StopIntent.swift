@@ -11,8 +11,12 @@ struct StopIntent: LiveActivityIntent {
     @Parameter(title: "alarmID")
     var alarmID: String
 
-    init(alarmID: String) {
+    @Parameter(title: "isAuxiliary", default: false)
+    var isAuxiliary: Bool
+
+    init(alarmID: String, isAuxiliary: Bool = false) {
         self.alarmID = alarmID
+        self.isAuxiliary = isAuxiliary
     }
 
     init() {
@@ -48,7 +52,7 @@ struct StopIntent: LiveActivityIntent {
             alertReferenceStore: alertReferenceStore
         )
         if let resolved {
-            await AlarmIntentLifecycle.recordRing(id, for: resolved.alarm, alarmManager: AlarmKitScheduler())
+            await AlarmIntentLifecycle.recordRing(id, for: resolved.alarm, alarmManager: AlarmKitScheduler(), isAuxiliary: isAuxiliary)
         }
         try? AlarmManager.shared.stop(id: id)
 

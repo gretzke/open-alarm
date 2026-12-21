@@ -137,7 +137,8 @@ final class StopWithoutAppTests: ActiveOccurrenceTestCase {
             let slot = try backstop(for: id)
             try makeDue(id)
             manager.alerting.insert(slot)
-            try await stop(id)
+            try await performStopIntent(slot)
+            XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().contains(id))
             XCTAssertNil(manager.requests[slot])
         }
         try await verify("D") { step in

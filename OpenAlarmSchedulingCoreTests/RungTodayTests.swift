@@ -232,6 +232,23 @@ final class RungTodayTests: ActiveOccurrenceTestCase {
         }
     }
 
+    func testBackstopAfterConversion() async throws {
+        let o = try await today(.kept)
+        try await ring(o)
+        try await snooze(o)
+        try await edit(o, minutes: -10, days: Set(AlarmWeekday.allCases))
+        try await ring(o, observed: false)
+        let slot = try await stopForTasks(o, show: false)
+        XCTAssertNil(LastRingStore.date(for: o.id, defaults: defaults))
+        manager.alerting.insert(slot)
+        try await performStopIntent(slot)
+        XCTAssertNil(LastRingStore.date(for: o.id, defaults: defaults))
+        await o.store.handleAppOpened()
+        await o.store.completeDisarmChallenge(for: o.id)
+        try await edit(o)
+        try assertNext(o, days: 0, weekly: true)
+    }
+
     func testObservedBackstopDoesNotCount() async throws {
         let o = try await today()
         let backstop = UUID()

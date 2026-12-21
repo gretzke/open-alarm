@@ -56,8 +56,9 @@ extension StopWithoutAppTests {
                     let date = try armedDate()
                     let before = manager.calls.count
                     if tasks || check {
-                        manager.alerting.insert(try backstop(for: o.id))
-                        try await performStopIntent(o.id)
+                        let slot = try backstop(for: o.id)
+                        manager.alerting.insert(slot)
+                        try await performStopIntent(slot)
                         XCTAssertEqual(try armedDate(), date)
                     }
                     assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)

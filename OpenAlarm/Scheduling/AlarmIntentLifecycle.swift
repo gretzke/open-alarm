@@ -107,9 +107,9 @@ enum AlarmIntentLifecycle {
     static func recordRing(
         _ id: UUID, for alarm: AlarmDefinition, alarmManager: any AlarmManagerScheduling,
         defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults,
-        registrations: [ScheduledAlarm]? = nil, now: Date = .now
+        registrations: [ScheduledAlarm]? = nil, now: Date = .now, isAuxiliary: Bool = false
     ) {
-        guard alarm.isRepeating else { return }
+        guard !isAuxiliary, alarm.isRepeating else { return }
         let date: Date?
         if id == alarm.id {
             let entries = registrations ?? (try? alarmManager.alarms) ?? (try? alarmManager.alarms)

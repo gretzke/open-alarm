@@ -136,7 +136,7 @@ enum AlarmConfigurationBuilder {
             countdownDuration: nil,
             schedule: .fixed(deadlineAt),
             attributes: attributes,
-            stopIntent: StopIntent(alarmID: alarm.id.uuidString),
+            stopIntent: StopIntent(alarmID: alarm.id.uuidString, isAuxiliary: true),
             secondaryIntent: nil,
             sound: alarmSound
         )
@@ -170,7 +170,7 @@ enum AlarmConfigurationBuilder {
             countdownDuration: nil,
             schedule: .fixed(fireAt),
             attributes: attributes,
-            stopIntent: StopIntent(alarmID: alarm.id.uuidString),
+            stopIntent: StopIntent(alarmID: alarm.id.uuidString, isAuxiliary: true),
             secondaryIntent: nil,
             sound: alarmSound
         )
