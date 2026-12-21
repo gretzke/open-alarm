@@ -1559,8 +1559,7 @@ final class AlarmStore: ObservableObject {
 
     // MARK: - Internal Scheduling (unified code path)
 
-    /// Force-reschedule: stops and cancels before scheduling.
-    /// Used when updating config on an already-active alarm.
+    /// Replace a parent in its shared slot. Keep each bridge until its replacement succeeds.
     func forceRescheduleAlarm(_ alarm: UserAlarm) async {
         load()
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
@@ -1578,7 +1577,6 @@ final class AlarmStore: ObservableObject {
         }
         let bridges = Set(alarm.activeOverride?.bridgeAlarmIDs ?? [])
             .union(current.activeOverride?.bridgeAlarmIDs ?? [])
-        cancelReplacedBridges(bridges.subtracting(retained))
         if !running {
             current.changedWhileRunning = false
             if !current.isNap { current.snoozeCount = 0 }
@@ -1589,13 +1587,36 @@ final class AlarmStore: ObservableObject {
                 override: override, nextTriggerOverrideDate: current.nextTriggerOverrideDate,
                 referenceDate: .now
             )
-            let newIDs = dates.map { _ in UUID() }
-            current.activeOverride?.bridgeAlarmIDs = retained + newIDs
+            let previous = override.bridgeAlarmIDs.filter { !retained.contains($0) }
+            var slots = dates.map { date in
+                previous.first { alertReferenceStore.reference(alarmKitID: $0)?.expectedFireDate == date }
+            }
+            cancelReplacedBridges(bridges.subtracting(retained + slots.compactMap { $0 }))
             alarms[index] = current
-            saveAlarms()
-            if !running { runtimePhases[current.id] = .overrideActive(bridgeAlarmIDs: Set(newIDs)) }
-            await scheduleBridges(newIDs, dates: dates, parentID: current.id)
+            var owner = index
+            for (position, date) in dates.enumerated() {
+                let old = slots[position], id = UUID()
+                alarms[owner].activeOverride?.bridgeAlarmIDs = retained + slots.compactMap { $0 } + [id]
+                saveAlarms()
+                let written = await scheduleBridges([id], dates: [date], parentID: current.id)
+                load()
+                guard let after = alarms.firstIndex(where: { $0.id == current.id }),
+                      alarms[after].activeOverride?.bridgeAlarmIDs.contains(id) == true else {
+                    cancelReplacedBridges([id])
+                    return
+                }
+                // Stop or Snooze can claim the old ID while the new write suspends.
+                owner = after
+                let claimed = old.map { persistence.loadPendingDisarmAlarmIDs().contains($0)
+                    || alertReferenceStore.reference(alarmKitID: $0)?.isSnooze == true } ?? false
+                if written && !claimed { slots[position] = id }
+                alarms[owner].activeOverride?.bridgeAlarmIDs = retained + slots.compactMap { $0 }
+                saveAlarms()
+                if let discard = written && !claimed ? old : id { cancelReplacedBridges([discard]) }
+            }
+            rebuildRuntimePhases()
         } else {
+            cancelReplacedBridges(bridges.subtracting(retained))
             current.activeOverride = nil
             current.nextTriggerOverrideDate = nil
             if current != alarms[index] {
@@ -1744,9 +1765,11 @@ final class AlarmStore: ObservableObject {
         return false
     }
 
-    private func scheduleBridges(_ ids: [UUID], dates: [Date], parentID: UUID) async {
+    @discardableResult
+    private func scheduleBridges(_ ids: [UUID], dates: [Date], parentID: UUID) async -> Bool {
+        var success = true
         for (id, date) in zip(ids, dates) {
-            guard var parent = alarms.first(where: { $0.id == parentID }) else { return }
+            guard var parent = alarms.first(where: { $0.id == parentID }) else { return false }
             parent.snoozeCount = 0
             let tone = nextRingtoneID(for: parent)
             let config = AlarmSchedulingRequest.makeBridgeConfiguration(
@@ -1759,16 +1782,17 @@ final class AlarmStore: ObservableObject {
                 )
                 do {
                     try await alarmManager.scheduleAndRefreshWidget(id: id, configuration: config)
-                    guard keepBridge(id, parentID: parentID, reference: reference) else { return }
+                    guard keepBridge(id, parentID: parentID, reference: reference) else { return false }
                     persistLastScheduledRingtoneID(tone, for: parentID)
                     break
                 } catch {
-                    guard keepBridge(id, parentID: parentID, reference: reference) else { return }
+                    guard keepBridge(id, parentID: parentID, reference: reference) else { return false }
                     if attempt == 1 {
                         Self.logger.warning("Bridge schedule failed for \(id), retrying: \((error as NSError).domain):\((error as NSError).code)")
                         try? alarmManager.stop(id: id)
                         try? alarmManager.cancelAndRefreshWidget(id: id)
                     } else {
+                        success = false
                         if alertReferenceStore.reference(alarmKitID: id) == reference {
                             alertReferenceStore.clear(alarmKitID: id)
                         }
@@ -1777,6 +1801,7 @@ final class AlarmStore: ObservableObject {
                 }
             }
         }
+        return success
     }
 
     private func makeConfiguration(

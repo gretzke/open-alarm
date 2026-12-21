@@ -322,3 +322,76 @@ extension StopWithoutAppTests {
         XCTAssertNil(references.reference(alarmKitID: o.id)?.isSnooze)
     }
 }
+
+extension StopWithoutAppTests {
+    func testReviewFirstReplacementFails() async throws {
+        let o = try await prepare(.modified, age: 300)
+        try await ring(o, observed: false)
+        try await snooze(o, observed: false)
+        let nextID = try XCTUnwrap(o.alarm.activeOverride?.bridgeAlarmIDs[1])
+        let next = try XCTUnwrap(references.reference(alarmKitID: nextID)).expectedFireDate
+        manager.failNextSchedule = true
+        manager.onScheduleFailure = { [manager] id in manager.failScheduleID = id }
+        try await changeSettings(o)
+        manager.failScheduleID = nil
+        manager.onScheduleFailure = nil
+        try await ring(o, observed: false)
+        try await performStopIntent(o.id)
+        let regs = try manager.alarms
+        XCTAssertEqual(regs.filter { $0.schedule == .fixed(next) }.map(\.id), [nextID])
+        XCTAssertFalse(regs.contains { $0.schedule?.isRecurring == true })
+    }
+
+    func testReviewReplacementFailureWithoutRunningRing() async throws {
+        let o = try await prepare(.modified, age: -3600)
+        let previous = Set(manager.requests.keys)
+        manager.failAllSchedules = true
+        try await changeSettings(o)
+        manager.failAllSchedules = false
+        XCTAssertEqual(Set(manager.requests.keys), previous)
+        XCTAssertEqual(Set(try XCTUnwrap(persistence.loadUserAlarms().first?.activeOverride).bridgeAlarmIDs), previous)
+    }
+
+    func testReviewBridgeChangeWhileReplacing() async throws {
+        enum Action: CaseIterable { case stop, snooze, edit }
+        for action in Action.allCases {
+            let o = try await prepare(.modified, age: -3600)
+            let original = try XCTUnwrap(o.alarm.activeOverride).bridgeAlarmIDs
+            let first = try XCTUnwrap(original.first)
+            let date = try XCTUnwrap(references.reference(alarmKitID: first)).expectedFireDate
+            manager.beforeWrite = { [unowned self] id in
+                manager.beforeWrite = nil
+                let stored = try XCTUnwrap(persistence.loadUserAlarms().first?.activeOverride)
+                XCTAssertTrue(stored.bridgeAlarmIDs.contains(id))
+                XCTAssertTrue(stored.bridgeAlarmIDs.contains(first))
+                XCTAssertNotNil(manager.requests[first])
+                if action == .edit {
+                    _ = try await editTime(o)
+                } else {
+                    try makeDue(first)
+                    try await ring(o, observed: false)
+                    if action == .stop { try await performStopIntent(first) }
+                    else { try await snooze(o, observed: false) }
+                }
+            }
+            try await changeSettings(o)
+            XCTAssertNil(manager.beforeWrite)
+            let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+            if action == .edit {
+                XCTAssertNil(saved.activeOverride)
+                XCTAssertEqual(Set(manager.requests.keys), [o.alarm.id])
+            } else {
+                let ids = Set(try XCTUnwrap(saved.activeOverride).bridgeAlarmIDs)
+                let live = try manager.alarms.filter { ids.contains($0.id) }
+                XCTAssertFalse(live.contains { $0.schedule == .fixed(date) })
+                XCTAssertEqual(live.count, action == .stop ? 4 : 5)
+                XCTAssertTrue(Set(manager.requests.keys).subtracting(ids).isSubset(of:
+                    Set([BackstopSlotStore.backstopID(forParent: saved.id, defaults: defaults)].compactMap { $0 })))
+                if action == .snooze {
+                    XCTAssertEqual(saved.snoozeCount, 1)
+                    XCTAssertNotNil(manager.requests[first])
+                }
+            }
+        }
+    }
+}

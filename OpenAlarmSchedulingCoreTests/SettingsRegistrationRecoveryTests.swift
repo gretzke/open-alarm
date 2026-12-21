@@ -153,18 +153,22 @@ final class SettingsRegistrationRecoveryTests: ActiveOccurrenceTestCase {
             try manager.cancel(id: id)
         }
         let current = Occurrence(kind: .modified, alarm: alarm, store: launchStore())
+        let start = manager.calls.count
         manager.failAllSchedules = true
         try await changeSettings(current)
         manager.failAllSchedules = false
         let failed = try XCTUnwrap(current.store.alarms.first?.activeOverride)
-        XCTAssertNotEqual(failed.bridgeAlarmIDs, alarm.activeOverride?.bridgeAlarmIDs)
-        for id in failed.bridgeAlarmIDs {
-            XCTAssertEqual(manager.calls.filter { $0 == .schedule(id) }.count, 2)
+        XCTAssertTrue(failed.bridgeAlarmIDs.isEmpty)
+        let attempts = manager.calls.dropFirst(start).compactMap { call -> UUID? in
+            if case .schedule(let id) = call { return id }
+            return nil
         }
+        XCTAssertEqual(Set(attempts).count, SchedulingConstants.bridgeWindowSize)
+        for id in Set(attempts) { XCTAssertEqual(attempts.filter { $0 == id }.count, 2) }
         XCTAssertTrue(manager.requests.isEmpty)
         try await changeSettings(current)
         let updated = try XCTUnwrap(current.store.alarms.first?.activeOverride)
-        XCTAssertTrue(Set(updated.bridgeAlarmIDs).isDisjoint(with: failed.bridgeAlarmIDs))
+        XCTAssertTrue(Set(updated.bridgeAlarmIDs).isDisjoint(with: attempts))
         XCTAssertEqual(Set(manager.requests.keys), Set(updated.bridgeAlarmIDs))
         let next = try XCTUnwrap(references.reference(alarmKitID: XCTUnwrap(updated.bridgeAlarmIDs.first)))
         XCTAssertGreaterThan(next.expectedFireDate, .now)
