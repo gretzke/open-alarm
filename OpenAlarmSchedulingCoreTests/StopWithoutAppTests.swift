@@ -241,4 +241,30 @@ final class StopWithoutAppTests: ActiveOccurrenceTestCase {
             try await verify("I \(kind)") { step in XCTAssertTrue(manager.requests.isEmpty, step) }
         }
     }
+
+    func testDismissingPreviousDaysChallengePreservesTodaysSnooze() async throws {
+        // Model Monday and Tuesday as consecutive occurrences of a daily alarm.
+        let previousRing = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: .now))
+        let occurrence = try await prepare(.repeating, age: -previousRing.timeIntervalSinceNow + 60)
+        let id = occurrence.id
+        try await ring(occurrence, observed: false)
+        try await stop(id)
+        assertWeekly(occurrence.alarm, "J Monday Stop")
+
+        try await ring(occurrence, observed: false)
+        let snoozeDate = try await snooze(occurrence, observed: false)
+        XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), [id])
+        visible = true
+        let store = launchStore()
+        await store.handleAppOpened()
+        XCTAssertEqual(store.disarmPresentation?.id, id)
+        XCTAssertGreaterThan(snoozeDate, .now)
+        assertRegistration(occurrence, schedule: .fixed(snoozeDate), settings: initialSettings)
+        print("J Tuesday before dismissal \(registrations)")
+
+        await store.completeDisarmChallenge(for: id)
+        XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().isEmpty)
+        print("J Tuesday after dismissal \(registrations)")
+        assertRegistration(occurrence, schedule: .fixed(snoozeDate), settings: initialSettings)
+    }
 }
