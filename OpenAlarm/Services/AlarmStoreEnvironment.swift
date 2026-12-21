@@ -9,4 +9,5 @@ struct AlarmStoreEnvironment {
     let stopNapActivity: () -> Void
     let openSettings: () -> Void
     let protectedDataAvailableNotification: Notification.Name?
+    var now: () -> Date = { .now }
 }

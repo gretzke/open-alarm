@@ -21,7 +21,7 @@ Changes save immediately. They leave the current ring, snooze, tasks and check i
 
 Pending tasks can still trigger the backstop. Changes made after Stop can leave the old weekly registration in place until another Stop or completion. A live snooze or check backup keeps its slot.
 
-`AlarmStore.isRunning` checks the parent ID and its bridges. A future reference marked as a snooze or an alerting registration counts. The store retries a failed read once. If both reads fail, an uncleared reference due less than 15 minutes ago also counts. A failed phase rebuild clears the old alerting phase. Until the first successful read, a non-nap alarm with a positive snooze count and a reference up to one hour ahead retains its registration. A stored, pending or visible challenge or an open check counts independently. Only the matching bridge stays when an edit replaces the others. Recovery of an old check requires a successful read and ignores the session it evaluates.
+`AlarmStore.isRunning` checks the parent ID and its bridges. A future reference marked as a snooze or an alerting registration counts. A scheduled repeating parent or bridge also counts for five seconds from its registered fire time unless Stop is pending for that ID. This guard alone does not record a ring. Stop, completion or a later open applies a deferred weekly change. The store retries a failed read once. If both reads fail, an uncleared reference due less than 15 minutes ago also counts. A failed phase rebuild clears the old alerting phase. Until the first successful read, a non-nap alarm with a positive snooze count and a reference up to one hour ahead retains its registration. A stored, pending or visible challenge or an open check counts independently. Only the matching bridge stays when an edit replaces the others. Recovery of an old check requires a successful read and ignores the session it evaluates.
 
 ## Rule 2. Time change of a repeating alarm
 
@@ -193,5 +193,6 @@ Accepted requests use the store’s enable path. Skip requires repeat days and n
 
 ## Known limitations
 
+- Item 24. If an edit precedes the first evidence of a ring, Stop can still arm a later time today. A scheduled registration alone does not establish that the alarm rang.
 - D-3. The alarm write lock covers the app process. It cannot coordinate separate processes.
 - D-9. There is no fallback recovery notification.

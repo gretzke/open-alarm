@@ -12,12 +12,15 @@ struct AlarmRunningState {
     init(
         alarm: UserAlarm, registrations: [ScheduledAlarm]?, references: [UUID: AlertReference],
         pendingParents: Set<UUID>, session: WakeCheckSession?, now: Date,
-        awaitingMigration: Bool = false, additionalIDs: [UUID] = []
+        awaitingMigration: Bool = false, additionalIDs: [UUID] = [], pendingIDs: Set<UUID> = [],
+        calendar: Calendar = .autoupdatingCurrent
     ) {
         let bridges = alarm.activeOverride?.bridgeAlarmIDs ?? []
         for id in [alarm.id] + bridges + additionalIDs {
             let reference = references[id]
-            let alerting = registrations?.contains { $0.id == id && $0.state == .alerting } == true
+            let entry = registrations?.first { $0.id == id }
+            let alerting = entry?.state == .alerting || (alarm.isRepeating && (id == alarm.id || bridges.contains(id))
+                && entry.map { Self.isFiring($0, pending: pendingIDs, now: now, calendar: calendar) } == true)
             let due = registrations == nil && reference?.isRecentlyDue(at: now) == true
             let legacy = awaitingMigration && !alarm.isNap && alarm.snoozeCount > 0
                 && reference.map { $0.expectedFireDate > now && $0.expectedFireDate.timeIntervalSince(now) <= 3600 } == true
@@ -31,6 +34,25 @@ struct AlarmRunningState {
             reasons.insert(.tasks)
         }
         if session != nil { reasons.insert(.wakeCheck) }
+    }
+
+    static func isFiring(
+        _ entry: ScheduledAlarm, pending: Set<UUID>, now: Date, calendar: Calendar = .autoupdatingCurrent
+    ) -> Bool {
+        guard entry.state == .scheduled, !pending.contains(entry.id),
+              let date = occurrence(entry, through: now, calendar: calendar) else { return false }
+        return (0...5).contains(now.timeIntervalSince(date))
+    }
+
+    static func occurrence(_ entry: ScheduledAlarm, through end: Date, calendar: Calendar) -> Date? {
+        switch entry.schedule {
+        case .fixed(let date): return date
+        case .relative(let hour, let minute, let days):
+            return BridgeDateCalculator.latestOccurrence(
+                hour: hour, minute: minute, repeatDays: days, at: end, calendar: calendar
+            )
+        case nil: return nil
+        }
     }
 
     /// Older installations recorded the date without the snooze flag.

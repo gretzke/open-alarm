@@ -155,6 +155,7 @@ class WakeCheckFinishTestCase: XCTestCase {
     lazy var defaults = UserDefaults(suiteName: suite)!
     lazy var persistence = AlarmPersistence(defaults: defaults)
     var visible = true
+    var guardTime: Date?
 
     override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
@@ -195,7 +196,8 @@ class WakeCheckFinishTestCase: XCTestCase {
                 syncNapActivity: { _ in },
                 stopNapActivity: {},
                 openSettings: {},
-                protectedDataAvailableNotification: nil
+                protectedDataAvailableNotification: nil,
+                now: { [weak self] in self?.guardTime ?? .now }
             ),
             userDefaults: defaults ?? self.defaults,
             wakeCheckNotificationService: notifications

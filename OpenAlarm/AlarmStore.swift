@@ -491,7 +491,7 @@ final class AlarmStore: ObservableObject {
         restoreLegacySnoozeMarks(snapshot)
         // Recover a finished check only after a successful read.
         if ignoringSession && snapshot == nil { return true }
-        let now = Date.now
+        let now = environment.now()
         var references: [UUID: AlertReference] = [:]
         for id in [alarm.id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []) {
             references[id] = alertReferenceStore.reference(alarmKitID: id)
@@ -506,7 +506,7 @@ final class AlarmStore: ObservableObject {
             alarm: alarm, registrations: snapshot, references: references,
             pendingParents: Set(pending.compactMap { resolveParentAlarm(for: $0)?.alarm.id }),
             session: ignoringSession ? nil : wakeCheckSessions[alarm.id], now: now,
-            awaitingMigration: needsSnoozeMigration
+            awaitingMigration: needsSnoozeMigration, pendingIDs: pending
         )
         state.retainedBridges.forEach(keepBridge)
         return !state.reasons.isEmpty || disarmPresentation?.id == alarm.id
@@ -656,7 +656,8 @@ final class AlarmStore: ObservableObject {
         if !running {
             await process(event: .overrideActivated(bridgeAlarmIDs: Set(bridgeIDs)), for: alarm.id)
         } else if let parent = try? alarmManager.alarms.first(where: { $0.id == alarm.id }),
-                  parent.state == .scheduled, parent.schedule?.isRecurring == true {
+                  parent.state == .scheduled, parent.schedule?.isRecurring == true,
+                  !AlarmRunningState.isFiring(parent, pending: persistence.loadPendingDisarmAlarmIDs(), now: environment.now()) {
             // Stop can leave a weekly registration for the next ring while tasks are open.
             try? alarmManager.stop(id: alarm.id)
             cancelRegistration(id: alarm.id, reason: "override-after-stop")

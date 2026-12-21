@@ -86,20 +86,13 @@ struct AlarmWidgetEvidence {
         let before = Date(timeIntervalSinceReferenceDate: window.lowerBound.timeIntervalSinceReferenceDate.nextDown)
         return registrations.contains { entry in
             let occurrence: Date?
-            switch entry.schedule {
-            case .fixed(let date): occurrence = date
-            case .relative(let hour, let minute, let days):
-                if days.isEmpty {
-                    occurrence = calendar.nextDate(
-                        after: before, matching: DateComponents(hour: hour, minute: minute, second: 0),
-                        matchingPolicy: .nextTime, repeatedTimePolicy: .first
-                    )
-                } else {
-                    occurrence = BridgeDateCalculator.nextOccurrences(
-                        count: 1, hour: hour, minute: minute, repeatDays: days, after: before, calendar: calendar
-                    ).first
-                }
-            case nil: return true
+            if case .relative(let hour, let minute, let days) = entry.schedule, days.isEmpty {
+                occurrence = calendar.nextDate(
+                    after: before, matching: DateComponents(hour: hour, minute: minute, second: 0),
+                    matchingPolicy: .nextTime, repeatedTimePolicy: .first
+                )
+            } else {
+                occurrence = AlarmRunningState.occurrence(entry, through: window.upperBound, calendar: calendar)
             }
             return occurrence.map(window.contains) ?? true
         }
@@ -153,7 +146,7 @@ struct AlarmWidgetEvidence {
             let parents = pending.map { ids.contains($0) ? alarm.id : references[$0]?.parentAlarmID ?? $0 }
             let running = AlarmRunningState(
                 alarm: alarm, registrations: registrations, references: marks, pendingParents: Set(parents),
-                session: session, now: now, additionalIDs: extra
+                session: session, now: now, additionalIDs: extra, pendingIDs: pending, calendar: calendar
             ).reasons
             if running.contains(.ringing) { return .ringing }
             if running.contains(.tasks) {
