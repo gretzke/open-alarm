@@ -753,7 +753,9 @@ final class AlarmStore: ObservableObject {
               let after = try? alarmManager.alarms,
               let latest = try? persistence.widgetSnapshot(registrations: after, now: now(), storedAlarms: current),
               latest.rows.first(where: { $0.id == id })?.state == .mismatch,
-              !nearWidgetRing(alarm, registrations: after, now: now()) else { return }
+              !nearWidgetRing(alarm, registrations: after, now: now()),
+              // A failed undo can leave an old bridge as the only ring.
+              !enabled || after.contains(where: { $0.id == id }) else { return }
         let obsolete = Set([id] + (alarm.activeOverride?.bridgeAlarmIDs ?? []))
             .subtracting(saved.activeOverride?.bridgeAlarmIDs ?? [])
         for entry in after where obsolete.contains(entry.id) && entry.state == .scheduled {

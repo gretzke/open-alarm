@@ -333,6 +333,19 @@ final class AlarmWidgetActionTests: ActiveOccurrenceTestCase {
         }
     }
 
+    func testFailedUndoKeepsTheOnlyRemainingRing() async throws {
+        let a = makeAlarm(.repeating)
+        let store = try await makeStore([a])
+        try await act(store, a.id, .skipNext)
+        let bridge = try XCTUnwrap(store.alarms.first?.activeOverride?.bridgeAlarmIDs.first)
+        manager.failOnce.insert(bridge)
+        manager.failAllSchedules = true
+        try await act(store, a.id, .undoSkip)
+        XCTAssertNil(manager.requests[a.id])
+        XCTAssertNotNil(manager.requests[bridge])
+        XCTAssertEqual(try row(a.id).state, .mismatch)
+    }
+
     func testNoRetryOnFailedReadOrNewRing() async throws {
         for ringing in [false, true] {
             manager.resetRegistrations()

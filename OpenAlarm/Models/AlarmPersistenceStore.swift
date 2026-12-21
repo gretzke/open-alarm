@@ -103,6 +103,8 @@ final class AlarmPersistence: Sendable {
         }
     }
 
+    // Intents can post alarmDataDidChange for sessions while they hold this lock.
+    // An observer must not write alarms synchronously.
     private static let alarmLock = NSLock()
 
     enum CorruptAlarmPolicy {
