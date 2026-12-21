@@ -56,6 +56,18 @@ final class FireInstantTests: ActiveOccurrenceTestCase {
         }
     }
 
+    func testStopSilencesBeforeReadingRegistrations() async throws {
+        for kind in [AlarmKind.repeating, .modified] {
+            let o = try await prepare(kind)
+            try await ring(o, observed: false)
+            let reads = manager.readCount
+            let fire = try XCTUnwrap(references.reference(alarmKitID: o.id)?.expectedFireDate)
+            try await performStopIntent(o.id)
+            XCTAssertEqual(manager.readsAtLastStop, reads)
+            XCTAssertEqual(LastRingStore.date(for: o.alarm.id, defaults: defaults), fire)
+        }
+    }
+
     func testDeferredChangeRecoveredOnOpen() async throws {
         let o = try await scheduled(.repeating)
         try await changeSettings(o)

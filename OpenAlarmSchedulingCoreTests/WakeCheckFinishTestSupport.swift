@@ -34,6 +34,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     var failNextRead = false
     var failReadCount = 0
     private(set) var readCount = 0
+    private(set) var readsAtLastStop = 0
     var failNextSchedule = false
     var holdNextSchedule = false
     var holdID: UUID?
@@ -117,6 +118,7 @@ final class FinishAlarmManager: AlarmManagerScheduling {
     }
 
     func stop(id: UUID) throws {
+        readsAtLastStop = readCount
         calls.append(.stop(id))
         guard let request = requests[id] else { throw CocoaError(.fileNoSuchFile) }
         guard alerting.remove(id) != nil, id != retainStoppedID else { return }
@@ -481,11 +483,11 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         var pending = persistence.loadPendingDisarmAlarmIDs()
         pending.insert(id)
         persistence.savePendingDisarmAlarmIDs(pending)
+        try? manager.stop(id: id)
         let resolved = try XCTUnwrap(AlarmIntentLifecycle.resolveParentAlarm(
             for: id, in: persistence.loadUserAlarms(), persistence: persistence, alertReferenceStore: references
         ))
         AlarmIntentLifecycle.recordRing(id, for: resolved.alarm, alarmManager: manager, defaults: defaults, isAuxiliary: isAuxiliary)
-        try? manager.stop(id: id)
         let parentID = resolved.alarm.id
         let previous = BackstopSlotStore.backstopID(forParent: parentID, defaults: defaults)
         if !persistence.effectiveTasks(from: resolved.settings).isEmpty || resolved.settings.wakeUpCheckEnabled {

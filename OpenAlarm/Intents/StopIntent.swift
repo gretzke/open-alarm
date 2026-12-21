@@ -38,6 +38,7 @@ struct StopIntent: LiveActivityIntent {
         var pendingDisarm = persistence.loadPendingDisarmAlarmIDs()
         pendingDisarm.insert(id)
         persistence.savePendingDisarmAlarmIDs(pendingDisarm)
+        try? AlarmManager.shared.stop(id: id)
 
         // Single model snapshot for both resolution and the unresolved-cancel
         // guard: two reads could disagree across a concurrent full-blob write
@@ -52,11 +53,9 @@ struct StopIntent: LiveActivityIntent {
             alertReferenceStore: alertReferenceStore
         )
         if let resolved {
-            await AlarmIntentLifecycle.recordRing(id, for: resolved.alarm, alarmManager: AlarmKitScheduler(), isAuxiliary: isAuxiliary)
-        }
-        try? AlarmManager.shared.stop(id: id)
-
-        if let resolved {
+            await AlarmIntentLifecycle.recordRing(
+                id, for: resolved.alarm, alarmManager: AlarmKitScheduler(), isAuxiliary: isAuxiliary
+            )
             let parentID = resolved.alarm.id
             let previous = BackstopSlotStore.backstopID(forParent: parentID)
             // Snapshot once: the toggle is mutable shared state, and the log must

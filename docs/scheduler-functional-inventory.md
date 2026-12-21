@@ -61,7 +61,7 @@ To leave out today, the alarm stays on with a skip override anchored at today's 
 
 ## 4. Stop and task completion
 
-- R-4.1. Stop saves the fired ID before silencing the alarm. It resolves the parent, updates the backstop and checks the next regular ring before notifying the app. A locked phone can prevent foreground presentation.
+- R-4.1. Stop saves the intent ID and silences the alarm before loading the model or reading registrations. It resolves the parent, updates the backstop and checks the next regular ring before notifying the app. A locked phone can prevent foreground presentation.
 - R-4.2. The app resolves the parent by direct ID, bridge ID or a reference to an existing alarm. It drops unresolved requests and presents one challenge at a time. Presentation requires an active scene and available protected data. The store resets the snooze count and reads the current tasks.
 - R-4.3. Completion starts a check if enabled. Otherwise it ends any previous check and applies Rule 1. An active override takes priority over an ordinary schedule. A disabled alarm stays off. A repeating alarm re-arms. A pending one-time edit follows Rule 1. A disposable alarm disappears. A kept one-time alarm switches off.
 - R-4.4. Completion clears the parent, fired ID and current bridge IDs from the pending set. It dismisses the challenge, clears its reference and processes the next request.
