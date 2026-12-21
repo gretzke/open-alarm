@@ -54,49 +54,145 @@ final class AppRouteTests: XCTestCase {
 
 @MainActor
 final class AppRouteStoreTests: ActiveOccurrenceTestCase {
-    private func checkOpen(
-        _ store: AlarmStore, blocked: Bool, napInUse: Bool = false,
-        file: StaticString = #filePath, line: UInt = #line
+    private struct OpenResult: Equatable {
+        let alarms: [UserAlarm]
+        let sessions: [UUID: WakeCheckSession]
+        let persistedAlarms: [UserAlarm]
+        let persistedSessions: [UUID: WakeCheckSession]
+        let pendingDisarms: Set<UUID>
+        let pendingChecks: Set<UUID>
+        let calls: [FinishAlarmManager.Call]
+    }
+
+    private func makeOnboarding(store: AlarmStore, defaults: UserDefaults) -> OnboardingEngine {
+        let engine = OnboardingEngine(
+            userDefaults: defaults, alarmPersistence: AlarmPersistence(defaults: defaults),
+            alarmPermissionStatusProvider: { .authorized },
+            notificationPermissionStatusProvider: { store.notificationPermissionStatus },
+            taskPermissionStatusProvider: { _ in .authorized },
+            requestAlarmAuthorization: { .authorized }, openSystemSettings: {}
+        )
+        engine.completeOneTimeWelcome()
+        engine.skipOneTimeDefaultSharedSettings()
+        engine.handleAppOpened()
+        return engine
+    }
+
+    private func assertRoutesPreserveAppOpen(
+        blocked: Bool, napInUse: Bool = false, file: StaticString = #filePath, line: UInt = #line
     ) async {
-        await store.handleAppOpened()
-        let alarms = persistence.loadUserAlarms()
-        let sessions = persistence.loadWakeCheckSessions()
-        let pending = persistence.loadPendingDisarmAlarmIDs()
-        let calls = manager.calls
-        for route in [AppRoute.newAlarm, .newNap] {
+        let initial = defaults.persistentDomain(forName: suite) ?? [:]
+
+        func open(_ route: AppRoute?) async -> OpenResult {
+            let name = "route-\(UUID())"
+            let copy = UserDefaults(suiteName: name)!
+            copy.setPersistentDomain(initial, forName: name)
+            defer { copy.removePersistentDomain(forName: name) }
+            let persistence = AlarmPersistence(defaults: copy)
+            let manager = self.manager.copyForAppOpen()
+            let store = launchStore(manager: manager, defaults: copy)
+            let onboarding = makeOnboarding(store: store, defaults: copy)
             let inbox = AppRouteInbox()
-            inbox.submit(route)
-            guard let request = inbox.take() else { return XCTFail("Missing route") }
+            if let route { inbox.submit(route) }
+            let request = inbox.take()
+            XCTAssertEqual(request, route, file: file, line: line)
             await store.handleAppOpened()
-            let denied = await store.shouldPresentWakeCheckPermissionDeniedPromptOnLaunch()
-            let context = AppRoutePolicy.Context(
-                onboardingActive: false, wakeFlowActive: store.isWakeFlowActive(now: .now),
-                permissionPromptActive: denied, alreadyPresented: false, napInUse: store.isNapInUse(now: .now)
+            if let request {
+                let denied = await store.shouldPresentWakeCheckPermissionDeniedPromptOnLaunch()
+                let context = AppRoutePolicy.currentContext(
+                    store: store, onboarding: onboarding, permissionPromptActive: denied, alreadyPresented: false
+                )
+                XCTAssertEqual(context.wakeFlowActive, blocked, file: file, line: line)
+                XCTAssertEqual(context.napInUse, napInUse, file: file, line: line)
+                let destination = AppRoutePolicy.destination(for: request, context: context)
+                let expected: AppRoutePolicy.Destination = request == .newAlarm
+                    ? .alarmEditor : (napInUse ? .alarmTab : .napEditor)
+                XCTAssertEqual(destination, blocked ? nil : expected, file: file, line: line)
+            }
+            return OpenResult(
+                alarms: store.alarms, sessions: store.wakeCheckSessions,
+                persistedAlarms: persistence.loadUserAlarms(), persistedSessions: persistence.loadWakeCheckSessions(),
+                pendingDisarms: persistence.loadPendingDisarmAlarmIDs(),
+                pendingChecks: persistence.loadPendingWakeUpCheckShowConfirmUIIDs(), calls: manager.calls
             )
-            XCTAssertEqual(context.wakeFlowActive, blocked, file: file, line: line)
-            XCTAssertEqual(context.napInUse, napInUse, file: file, line: line)
-            let destination = AppRoutePolicy.destination(for: request, context: context)
-            let expected: AppRoutePolicy.Destination = route == .newAlarm ? .alarmEditor : (napInUse ? .alarmTab : .napEditor)
-            XCTAssertEqual(destination, blocked ? nil : expected, file: file, line: line)
-            XCTAssertEqual(persistence.loadUserAlarms(), alarms, file: file, line: line)
-            XCTAssertEqual(persistence.loadWakeCheckSessions(), sessions, file: file, line: line)
-            XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), pending, file: file, line: line)
-            XCTAssertEqual(manager.calls, calls, file: file, line: line)
         }
+
+        let baseline = await open(nil)
+        for route in [AppRoute.newAlarm, .newNap] {
+            let routed = await open(route)
+            XCTAssertEqual(routed, baseline, file: file, line: line)
+        }
+    }
+
+    func testGrantedNotificationsClearColdStartPromptBeforeRouting() async throws {
+        let store = try await makeStore([makeAlarm(.kept)])
+        let onboarding = makeOnboarding(store: store, defaults: defaults)
+        await store.handleAppOpened()
+        let denied = await store.shouldPresentWakeCheckPermissionDeniedPromptOnLaunch()
+        XCTAssertEqual(store.notificationPermissionStatus, .authorized)
+        XCTAssertEqual(onboarding.activeStep, .reusable(.notificationPermissionPrePrompt))
+        let context = AppRoutePolicy.currentContext(
+            store: store, onboarding: onboarding, permissionPromptActive: denied, alreadyPresented: false
+        )
+        XCTAssertFalse(onboarding.isPresentingOnboarding)
+        XCTAssertEqual(AppRoutePolicy.destination(for: .newAlarm, context: context), .alarmEditor)
+        XCTAssertEqual(AppRoutePolicy.destination(for: .newNap, context: context), .napEditor)
+    }
+
+    func testFailedReadBlocksRoutesForExpiredNap() async throws {
+        let occurrence = try await prepare(.nap)
+        manager.alerting.insert(occurrence.id)
+        manager.failRead = true
+        await occurrence.store.handleAppOpened()
+        XCTAssertNil(occurrence.store.runningNap(now: .now))
+        XCTAssertTrue(occurrence.store.remoteStates.isEmpty)
+        XCTAssertTrue(occurrence.store.runtimePhases.isEmpty)
+        await assertRoutesPreserveAppOpen(blocked: true)
+    }
+
+    func testNapDeletedByIntentNoLongerBlocksRoutes() async throws {
+        let occurrence = try await prepare(.nap)
+        try await ring(occurrence)
+        let store = occurrence.store
+        XCTAssertTrue(store.isWakeFlowActive(now: .now))
+        await AlarmIntentLifecycle.deleteNap(
+            napID: occurrence.id, persistence: persistence, alarmManager: manager,
+            defaults: defaults, cancelNotification: { _ in }
+        )
+        await store.handleAppOpened()
+        XCTAssertNil(store.activeNap)
+        XCTAssertFalse(store.isWakeFlowActive(now: .now))
+        store.remoteStates[occurrence.id] = .alerting
+        XCTAssertFalse(store.isWakeFlowActive(now: .now))
+        await assertRoutesPreserveAppOpen(blocked: false)
+    }
+
+    func testBackstopThatStartsRingingAfterRefreshBlocksRoutes() async throws {
+        let occurrence = try await prepare(.kept)
+        let store = occurrence.store
+        await store.handleAppOpened()
+        let slot = UUID()
+        BackstopSlotStore.set(backstopID: slot, forParent: occurrence.id, defaults: defaults)
+        try await manager.schedule(id: slot, configuration: .forceClose(
+            occurrence.alarm, fireAt: .now, initialSettings, ringtoneID: nil
+        ))
+        manager.alerting.insert(slot)
+        XCTAssertTrue(store.isWakeFlowActive(now: .now))
     }
 
     func testIdleRingPendingAndOpenTasks() async throws {
         let occurrence = try await prepare(.repeating)
         let store = occurrence.store
-        await checkOpen(store, blocked: false)
+        await assertRoutesPreserveAppOpen(blocked: false)
         try await ring(occurrence)
-        await checkOpen(store, blocked: true)
+        await assertRoutesPreserveAppOpen(blocked: true)
         visible = false
         _ = try await stopForTasks(occurrence, show: false)
-        await checkOpen(store, blocked: true)
+        await assertRoutesPreserveAppOpen(blocked: true)
         XCTAssertNil(store.disarmPresentation)
         visible = true
-        await checkOpen(store, blocked: true)
+        await store.handleAppOpened()
+        await assertRoutesPreserveAppOpen(blocked: true)
         XCTAssertNotNil(store.disarmPresentation)
     }
 
@@ -111,24 +207,26 @@ final class AppRouteStoreTests: ActiveOccurrenceTestCase {
         let store = try await makeStore([alarm])
         try await startCheck(store, alarm.id)
         let session = try XCTUnwrap(store.wakeCheckSessions[alarm.id])
-        await checkOpen(store, blocked: false)
+        await assertRoutesPreserveAppOpen(blocked: false)
         XCTAssertTrue(store.isWakeFlowActive(now: session.checkAt))
         XCTAssertFalse(store.isWakeFlowActive(now: session.deadlineAt))
         manager.alerting.insert(alarm.id)
-        await checkOpen(store, blocked: true)
+        await store.handleAppOpened()
+        await assertRoutesPreserveAppOpen(blocked: true)
         XCTAssertEqual(store.runtimePhases[alarm.id], .awaitingWakeCheck)
         manager.alerting.remove(alarm.id)
         persistence.saveWakeCheckSessions([alarm.id: dueSession(alarm.id)])
-        await checkOpen(store, blocked: true)
+        await store.handleAppOpened()
+        await assertRoutesPreserveAppOpen(blocked: true)
         XCTAssertNotNil(store.wakeUpCheckConfirmationPresentation)
         await store.confirmWakeUpCheck(for: alarm.id)
-        await checkOpen(store, blocked: false)
+        await assertRoutesPreserveAppOpen(blocked: false)
     }
 
     func testRingingBridgeWithAndWithoutSession() async throws {
         let occurrence = try await prepare(.modified)
         try await ring(occurrence)
-        await checkOpen(occurrence.store, blocked: true)
+        await assertRoutesPreserveAppOpen(blocked: true)
         var alarm = occurrence.alarm
         alarm.lifecycleState = .awaitingWakeCheck
         persistence.saveUserAlarms([alarm])
@@ -136,7 +234,8 @@ final class AppRouteStoreTests: ActiveOccurrenceTestCase {
         var session = dueSession(parent)
         session.checkAt = .now.addingTimeInterval(60)
         persistence.saveWakeCheckSessions([parent: session])
-        await checkOpen(occurrence.store, blocked: true)
+        await occurrence.store.handleAppOpened()
+        await assertRoutesPreserveAppOpen(blocked: true)
         XCTAssertEqual(occurrence.store.runtimePhases[parent], .awaitingWakeCheck)
     }
 
@@ -149,15 +248,15 @@ final class AppRouteStoreTests: ActiveOccurrenceTestCase {
         var nap = makeAlarm(.nap)
         nap.trigger = .fixed(.now.addingTimeInterval(600))
         let store = try await makeStore([nap])
-        await checkOpen(store, blocked: false, napInUse: true)
+        await assertRoutesPreserveAppOpen(blocked: false, napInUse: true)
         await store.pauseNap()
         XCTAssertTrue(store.activeNap?.isPaused == true)
-        await checkOpen(store, blocked: false, napInUse: true)
+        await assertRoutesPreserveAppOpen(blocked: false, napInUse: true)
         await store.resumeNap()
         nap.trigger = .fixed(.now.addingTimeInterval(-60))
         persistence.saveUserAlarms([nap])
         try await startCheck(store, nap.id)
         XCTAssertNil(store.runningNap(now: .now))
-        await checkOpen(store, blocked: false, napInUse: true)
+        await assertRoutesPreserveAppOpen(blocked: false, napInUse: true)
     }
 }

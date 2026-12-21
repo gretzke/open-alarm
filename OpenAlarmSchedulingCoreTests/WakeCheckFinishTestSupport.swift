@@ -32,6 +32,14 @@ final class FinishAlarmManager: AlarmManagerScheduling {
 
     func alarmUpdatesForStore() -> AsyncStream<[ScheduledAlarm]>? { updates }
 
+    func copyForAppOpen() -> FinishAlarmManager {
+        let copy = FinishAlarmManager()
+        copy.requests = requests
+        copy.alerting = alerting
+        copy.failRead = failRead
+        return copy
+    }
+
     func resetRegistrations() {
         requests.removeAll()
         calls.removeAll()
@@ -126,9 +134,9 @@ class WakeCheckFinishTestCase: XCTestCase {
         return launchStore()
     }
 
-    func launchStore() -> AlarmStore {
+    func launchStore(manager: FinishAlarmManager? = nil, defaults: UserDefaults? = nil) -> AlarmStore {
         AlarmStore(
-            alarmManager: manager,
+            alarmManager: manager ?? self.manager,
             permissionService: TestAlarmPermissions(),
             notificationPermissionService: TestNotificationPermissions(),
             environment: AlarmStoreEnvironment(
@@ -139,7 +147,7 @@ class WakeCheckFinishTestCase: XCTestCase {
                 openSettings: {},
                 protectedDataAvailableNotification: nil
             ),
-            userDefaults: defaults,
+            userDefaults: defaults ?? self.defaults,
             wakeCheckNotificationService: FinishNotifications()
         )
     }
