@@ -175,7 +175,7 @@ extension StopWithoutAppTests {
         var early = skipped
         early.activeOverride?.restoreAnchorDate = future
         let listed = ScheduledAlarm(id: bridge, state: .scheduled, schedule: .fixed(future))
-        func parent(_ schedule: ScheduledAlarm.ScheduleKind) -> [ScheduledAlarm] {
+        func parent(_ schedule: AlarmSchedule?) -> [ScheduledAlarm] {
             [ScheduledAlarm(id: id, state: .scheduled, schedule: schedule)]
         }
         typealias Row = (UserAlarm?, Set<UUID>, WakeCheckSession?, [UUID: Date], [ScheduledAlarm]?,
@@ -191,10 +191,11 @@ extension StopWithoutAppTests {
             (skipped, [bridge], nil, [bridge: future], [], .register),
             (skipped, [bridge], nil, [bridge: past], [listed], .register),
             (skipped, [bridge], nil, [bridge: past], nil, .register),
-            (snoozed, [id], nil, [:], parent(.recurring), .resetCount),
+            (snoozed, [id], nil, [:], parent(.runtimeSchedule(for: snoozed)), .resetCount),
             (snoozed, [id], nil, [:], parent(.fixed(future)), .leave),
             (alarm, [id], nil, [:], parent(.fixed(past)), .register),
-            (alarm, [id], nil, [:], parent(.unknown), .register),
+            (alarm, [id], nil, [:], parent(nil), .register),
+            (alarm, [id], nil, [:], parent(.relative(hour: 7, minute: 0, repeatDays: [])), .register),
             (alarm, [id], nil, [:], [], .register),
             (alarm, [id], nil, [:], nil, .leave),
             (alarm, [id], expired, [:], nil, .register),

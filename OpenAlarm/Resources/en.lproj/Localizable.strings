@@ -318,3 +318,8 @@
 "a11y_math_answer_field" = "Answer";
 
 "action_close" = "Close";
+
+"widget_next_alarm" = "Next Alarm";
+"widget_no_alarm" = "No alarm";
+"widget_unavailable" = "Alarm data unavailable";
+"widget_sample_name" = "Early shift";

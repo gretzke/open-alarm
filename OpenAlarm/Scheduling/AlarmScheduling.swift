@@ -10,15 +10,9 @@ struct ScheduledAlarm: Sendable {
         case unknown
     }
 
-    enum ScheduleKind: Equatable, Sendable {
-        case recurring
-        case fixed(Date)
-        case unknown
-    }
-
     let id: UUID
     let state: State
-    var schedule: ScheduleKind = .unknown
+    var schedule: AlarmSchedule?
 }
 
 extension AlarmTrigger {
@@ -33,6 +27,11 @@ extension AlarmTrigger {
 enum AlarmSchedule: Equatable, Sendable {
     case fixed(Date)
     case relative(hour: Int, minute: Int, repeatDays: [AlarmWeekday])
+
+    var isRecurring: Bool {
+        guard case .relative(_, _, let days) = self else { return false }
+        return !days.isEmpty
+    }
 
     static func runtimeSchedule(for alarm: AlarmDefinition) -> Self {
         if (alarm.isNap || alarm.isTryOut), let fixedDate = alarm.fixedTriggerDate {

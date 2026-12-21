@@ -35,6 +35,7 @@ struct SnoozeIntent: LiveActivityIntent {
         }
         guard let index else {
             try? AlarmManager.shared.stop(id: id)
+            await WidgetSnapshotPublisher.flush()
             return .result()
         }
 
@@ -62,6 +63,7 @@ struct SnoozeIntent: LiveActivityIntent {
                 alarmManager: AlarmKitScheduler()
             )
             NotificationCenter.default.post(name: .disarmChallengeRequested, object: nil)
+            await WidgetSnapshotPublisher.flush()
             await requestForegroundEscalation()
             IntentDiagnostics.log("SnoozeIntent limit reached, routed to disarm id=\(id.uuidString)")
             return .result()
@@ -145,6 +147,7 @@ struct SnoozeIntent: LiveActivityIntent {
             NapCountdownLiveActivityManager.shared.sync(with: alarm)
         }
 
+        await WidgetSnapshotPublisher.flush()
         return .result()
     }
 

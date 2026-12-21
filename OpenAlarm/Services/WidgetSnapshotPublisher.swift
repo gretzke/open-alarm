@@ -1,0 +1,81 @@
+import Foundation
+
+extension Notification.Name {
+    static let alarmDataDidChange = Notification.Name("alarmDataDidChange")
+}
+
+/// Only the app installs a publisher. LiveActivityIntents can flush it after
+/// their final AlarmKit operation, including on a background launch.
+@MainActor
+final class WidgetSnapshotPublisher {
+    static var installed: WidgetSnapshotPublisher?
+
+    static func flush() async {
+        await installed?.refresh().value
+    }
+
+    private let store: WidgetSnapshotStore
+    private let read: @Sendable () async throws -> WidgetSnapshot
+    private let reload: @Sendable () -> Void
+    private var running: Task<Void, Never>?
+    private var lastReadable: WidgetSnapshot?
+    private var dirty = false
+    private var forceReload = false
+
+    init(
+        store: WidgetSnapshotStore,
+        read: @escaping @Sendable () async throws -> WidgetSnapshot,
+        reload: @escaping @Sendable () -> Void
+    ) {
+        self.store = store
+        self.read = read
+        self.reload = reload
+    }
+
+    @discardableResult
+    func refresh(force: Bool = false) -> Task<Void, Never> {
+        dirty = true
+        forceReload = forceReload || force
+        if let running { return running }
+        let task = Task {
+            while dirty {
+                let forced = forceReload
+                dirty = false
+                forceReload = false
+                // Keep all I/O and WidgetKit work off the scheduler's actor.
+                lastReadable = await Task.detached(priority: .utility) { [store, read, reload, lastReadable] in
+                    let previous = store.read()
+                    let reference = previous ?? lastReadable
+                    var next = try? await read()
+                    next?.preserveReferences(from: reference)
+                    if forced || previous?.rings != next?.rings {
+                        store.write(next)
+                        reload()
+                    }
+                    // A read failure invalidates the displayed data, but it
+                    // must not move an unchanged one-time alarm to tomorrow.
+                    return next ?? reference
+                }.value
+            }
+            running = nil
+        }
+        running = task
+        return task
+    }
+}
+
+private extension WidgetSnapshot {
+    mutating func preserveReferences(from previous: WidgetSnapshot?) {
+        for index in rings.indices {
+            let ring = rings[index]
+            guard case .wallClock(_, _, let days) = ring.schedule, days.isEmpty else { continue }
+            if let previous, let old = previous.rings.first(where: {
+                $0.alarmID == ring.alarmID && $0.schedule == ring.schedule
+            }) {
+                rings[index].oneTimeReference = old.oneTimeReference ?? previous.publishedAt
+            } else {
+                rings[index].oneTimeReference = publishedAt
+            }
+        }
+    }
+}

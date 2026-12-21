@@ -8,6 +8,7 @@ final class OpenAlarmNotificationDelegate: NSObject, UIApplicationDelegate, UNUs
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        WidgetSnapshotRefresh.install()
 
         Task { @MainActor in
             WakeUpCheckNotificationService().ensureCategoryRegistered()

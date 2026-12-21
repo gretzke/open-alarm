@@ -21,6 +21,10 @@ let package = Package(
             sources: [
                 "AlarmStore.swift",
                 "App/AppRoutePolicy.swift",
+                "Models/WidgetSnapshot.swift",
+                "Scheduling/NextRingTimeline.swift",
+                "Scheduling/WidgetSnapshotBuilder.swift",
+                "Services/WidgetSnapshotPublisher.swift",
                 "Scheduling/AlarmScheduling.swift",
                 "Scheduling/AlarmIntentLifecycle.swift",
                 "Scheduling/AlarmStateMachine.swift",

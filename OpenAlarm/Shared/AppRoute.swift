@@ -2,6 +2,7 @@ import Combine
 import Foundation
 
 enum AppRoute: String, Sendable {
+    case alarms = "openalarm://alarms"
     case newAlarm = "openalarm://alarm/new"
     case newNap = "openalarm://nap/new"
 

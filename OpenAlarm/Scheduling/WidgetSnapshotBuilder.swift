@@ -1,0 +1,48 @@
+import Foundation
+
+enum WidgetSnapshotBuilder {
+    static func make(
+        registrations: [ScheduledAlarm], alarms: [UserAlarm], sessions: [UUID: WakeCheckSession],
+        pendingDisarmIDs: Set<UUID>, now: Date
+    ) -> WidgetSnapshot {
+        let registered = Dictionary(grouping: registrations, by: \.id)
+        var rings: [WidgetSnapshot.Ring] = []
+        for alarm in alarms where !alarm.isTryOut {
+            let bridges = alarm.activeOverride?.bridgeAlarmIDs ?? []
+            var ids = [alarm.id] + bridges
+            if let session = sessions[alarm.id] {
+                // The parent ID is occupied by a wake-check backup. Only the
+                // regular weekly schedule can be projected past its deadline.
+                guard alarm.isRepeating, !alarm.isNap else { continue }
+                if alarm.isEnabled, alarm.activeOverride == nil {
+                    rings.append(.init(
+                        alarmID: alarm.id, isNap: false, name: alarm.name,
+                        schedule: .wallClock(hour: alarm.hour, minute: alarm.minute, repeatDays: alarm.repeatDays),
+                        startsAfter: session.deadlineAt
+                    ))
+                }
+                ids = bridges
+            }
+
+            let disarming = alarm.lifecycleState == .awaitingDisarmChallenge || !pendingDisarmIDs.isDisjoint(with: ids)
+            for id in ids {
+                for registration in registered[id] ?? [] {
+                    let schedule: WidgetSnapshot.Ring.Schedule
+                    switch registration.schedule {
+                    case .fixed(let date):
+                        guard registration.state == .scheduled, date > now else { continue }
+                        schedule = .fixed(date)
+                    case .relative(let hour, let minute, let days):
+                        if days.isEmpty {
+                            guard registration.state == .scheduled, !disarming else { continue }
+                        }
+                        schedule = .wallClock(hour: hour, minute: minute, repeatDays: days)
+                    case nil: continue
+                    }
+                    rings.append(.init(alarmID: alarm.id, isNap: alarm.isNap, name: alarm.name, schedule: schedule))
+                }
+            }
+        }
+        return WidgetSnapshot(publishedAt: now, rings: rings)
+    }
+}

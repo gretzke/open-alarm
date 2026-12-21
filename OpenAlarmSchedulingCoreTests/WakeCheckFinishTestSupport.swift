@@ -28,14 +28,10 @@ final class FinishAlarmManager: AlarmManagerScheduling {
         get throws {
             if failRead { throw CocoaError(.fileReadUnknown) }
             return requests.map { id, request in
-                let schedule: ScheduledAlarm.ScheduleKind
+                let schedule: AlarmSchedule
                 switch request {
-                case .primary(_, .relative(_, _, let days), _, _, _) where !days.isEmpty:
-                    schedule = .recurring
-                case .primary(_, .fixed(let date), _, _, _), .bridge(_, _, .fixed(let date), _, _),
-                     .forceClose(_, let date, _, _), .wakeCheckBackup(_, let date, _, _):
-                    schedule = .fixed(date)
-                default: schedule = .unknown
+                case .primary(_, let value, _, _, _), .bridge(_, _, let value, _, _): schedule = value
+                case .wakeCheckBackup(_, let date, _, _), .forceClose(_, let date, _, _): schedule = .fixed(date)
                 }
                 return ScheduledAlarm(id: id, state: alerting.contains(id) ? .alerting : .scheduled, schedule: schedule)
             }

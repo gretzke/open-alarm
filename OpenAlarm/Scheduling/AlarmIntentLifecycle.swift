@@ -308,11 +308,10 @@ extension AlarmIntentLifecycle {
         guard let registrations else {
             return retry || alarm.snoozeCount > 0 || session != nil || alarm.activeOverride != nil ? .register : .leave
         }
-        switch registrations.first(where: { $0.id == alarm.id })?.schedule {
-        case .recurring: return .resetCount
-        case .fixed(let date) where date > now: return .leave
-        default: return .register
-        }
+        let schedule = registrations.first { $0.id == alarm.id }?.schedule
+        if schedule?.isRecurring == true { return .resetCount }
+        if case .fixed(let date) = schedule, date > now { return .leave }
+        return .register
     }
 
     // The Live Activities target has no AlarmStore. In the app, await its repair

@@ -132,7 +132,7 @@ enum BridgeDateCalculator {
         ) ?? sameDayDate
     }
 
-    private static func nextOccurrences(
+    static func nextOccurrences(
         count: Int,
         hour: Int,
         minute: Int,

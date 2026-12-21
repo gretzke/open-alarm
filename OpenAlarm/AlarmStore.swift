@@ -1097,7 +1097,7 @@ final class AlarmStore: ObservableObject {
         wakeCheckNotificationService.cancelNotification(id: session.notificationID)
         let keepWeekly = disarmPresentation?.id == alarmID && {
             guard let registrations = try? alarmManager.alarms else { return true }
-            return registrations.first { $0.id == alarmID }?.schedule == .recurring
+            return registrations.first { $0.id == alarmID }?.schedule?.isRecurring == true
         }()
         if !keepWeekly {
             try? alarmManager.stop(id: alarmID)
@@ -1492,6 +1492,7 @@ final class AlarmStore: ObservableObject {
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
         if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
             await reconcileLateWrite(alarmID: alarmID, reason: "late-backup", writeFailed: written == nil)
+            WidgetSnapshotPublisher.installed?.refresh()
         }
     }
 
@@ -1561,7 +1562,7 @@ final class AlarmStore: ObservableObject {
                 guard entries.map({ !$0.contains { $0.id == id } }) ?? unchanged else { return }
             } else {
                 if case .wakeCheckBackup(_, let deadline, _, _) = request,
-                   (try? alarmManager.alarms.first { $0.id == id }?.schedule) == .fixed(deadline) { return }
+                   (try? alarmManager.alarms.first { $0.id == id }?.schedule) == AlarmSchedule.fixed(deadline) { return }
                 try? alarmManager.stop(id: id)
                 cancelRegistration(id: id, reason: reason)
             }
@@ -2212,6 +2213,7 @@ final class AlarmStore: ObservableObject {
             guard let self else { return }
             for await incoming in alarmUpdates {
                 guard !Task.isCancelled else { return }
+                WidgetSnapshotPublisher.installed?.refresh()
                 await self.applyRemoteAlarms(incoming)
             }
         }

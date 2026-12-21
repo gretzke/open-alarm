@@ -72,7 +72,7 @@ final class AlarmKitScheduler: AlarmManagerScheduling {
         try manager.cancel(id: id)
     }
 
-    private static func snapshot(_ alarm: Alarm) -> ScheduledAlarm {
+    nonisolated static func snapshot(_ alarm: Alarm) -> ScheduledAlarm {
         let state: ScheduledAlarm.State
         switch alarm.state {
         case .scheduled: state = .scheduled
@@ -81,17 +81,27 @@ final class AlarmKitScheduler: AlarmManagerScheduling {
         case .alerting: state = .alerting
         @unknown default: state = .unknown
         }
-        let schedule: ScheduledAlarm.ScheduleKind
-        switch alarm.schedule {
-        case .relative(let relative) where relative.repeats != .never: schedule = .recurring
-        case .fixed(let date): schedule = .fixed(date)
-        default: schedule = .unknown
-        }
-        return ScheduledAlarm(id: alarm.id, state: state, schedule: schedule)
+        return ScheduledAlarm(id: alarm.id, state: state, schedule: alarm.schedule.flatMap(AlarmSchedule.init))
     }
 }
 
 private extension AlarmSchedule {
+    init?(_ schedule: Alarm.Schedule) {
+        switch schedule {
+        case .fixed(let date): self = .fixed(date)
+        case .relative(let relative):
+            let days: [AlarmWeekday]
+            switch relative.repeats {
+            case .never: days = []
+            case .weekly(let weekdays):
+                days = AlarmWeekday.allCases.filter { weekdays.contains($0.localeWeekday) }
+            @unknown default: return nil
+            }
+            self = .relative(hour: relative.time.hour, minute: relative.time.minute, repeatDays: days)
+        @unknown default: return nil
+        }
+    }
+
     var alarmKitSchedule: Alarm.Schedule {
         switch self {
         case .fixed(let date):

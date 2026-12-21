@@ -55,6 +55,7 @@ struct NapExtendIntent: LiveActivityIntent {
             await MainActor.run {
                 NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
             }
+            await WidgetSnapshotPublisher.flush()
             return .result()
         }
 
@@ -106,6 +107,7 @@ struct NapExtendIntent: LiveActivityIntent {
             NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
         }
 
+        await WidgetSnapshotPublisher.flush()
         return .result()
     }
 }
@@ -148,6 +150,7 @@ struct NapPauseIntent: LiveActivityIntent {
             await MainActor.run {
                 NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
             }
+            await WidgetSnapshotPublisher.flush()
             return .result()
         }
 
@@ -170,6 +173,7 @@ struct NapPauseIntent: LiveActivityIntent {
             NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
         }
 
+        await WidgetSnapshotPublisher.flush()
         return .result()
     }
 }
@@ -212,6 +216,7 @@ struct NapResumeIntent: LiveActivityIntent {
             await MainActor.run {
                 NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
             }
+            await WidgetSnapshotPublisher.flush()
             return .result()
         }
 
@@ -265,6 +270,7 @@ struct NapResumeIntent: LiveActivityIntent {
             NapCountdownLiveActivityManager.shared.sync(with: updatedNap)
         }
 
+        await WidgetSnapshotPublisher.flush()
         return .result()
     }
 }
@@ -311,6 +317,7 @@ struct NapDeleteIntent: LiveActivityIntent {
             NapCountdownLiveActivityManager.shared.stop()
         }
 
+        await WidgetSnapshotPublisher.flush()
         return .result()
     }
 

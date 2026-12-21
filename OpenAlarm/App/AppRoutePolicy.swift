@@ -33,6 +33,7 @@ enum AppRoutePolicy {
         guard !context.onboardingActive, !context.wakeFlowActive,
               !context.permissionPromptActive, !context.alreadyPresented else { return nil }
         switch route {
+        case .alarms: return .alarmTab
         case .newAlarm: return .alarmEditor
         case .newNap: return context.napInUse ? .alarmTab : .napEditor
         }

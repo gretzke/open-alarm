@@ -97,6 +97,7 @@ final class AlarmPersistence: Sendable {
         do {
             let data = try JSONEncoder().encode(alarms)
             defaults.set(data, forKey: userAlarmsKey)
+            NotificationCenter.default.post(name: .alarmDataDidChange, object: nil)
         } catch {
             // Never delete the existing (good) data because a new encode failed.
             Self.logger.error("Alarm store encode failed, keeping previous data: \(error.localizedDescription)")
@@ -282,6 +283,7 @@ final class AlarmPersistence: Sendable {
             let array = Array(sessions.values)
             let data = try JSONEncoder().encode(array)
             defaults.set(data, forKey: wakeCheckSessionsKey)
+            NotificationCenter.default.post(name: .alarmDataDidChange, object: nil)
         } catch {
             Self.logger.error("Failed to encode wake check sessions: \(error.localizedDescription)")
         }
@@ -295,6 +297,7 @@ final class AlarmPersistence: Sendable {
 
     func savePendingDisarmAlarmIDs(_ ids: Set<UUID>) {
         saveUUIDSet(ids, forKey: pendingDisarmAlarmIDsKey)
+        NotificationCenter.default.post(name: .alarmDataDidChange, object: nil)
     }
 
     // MARK: - Private helpers
@@ -309,5 +312,35 @@ final class AlarmPersistence: Sendable {
     private func saveUUIDSet(_ ids: Set<UUID>, forKey key: String) {
         let raw = ids.map(\.uuidString)
         defaults.set(raw, forKey: key)
+    }
+}
+
+extension AlarmPersistence {
+    // Widget reads must distinguish corrupt data from an empty collection.
+    // Avoid the recovery writes of loadUserAlarms on this path.
+    func widgetSnapshot(registrations: [ScheduledAlarm], now: Date) throws -> WidgetSnapshot {
+        func decode<T: Decodable>(_ key: String, fallback: T) throws -> T {
+            guard let object = defaults.object(forKey: key) else { return fallback }
+            guard let data = object as? Data else { throw CocoaError(.fileReadCorruptFile) }
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+        let alarms = try decode(userAlarmsKey, fallback: [UserAlarm]())
+        let sessions = try decode(wakeCheckSessionsKey, fallback: [WakeCheckSession]())
+        let byID = Dictionary(sessions.map { ($0.alarmID, $0) }, uniquingKeysWith: { first, _ in first })
+        guard byID.count == sessions.count else { throw CocoaError(.fileReadCorruptFile) }
+        let pending = loadPendingDisarmAlarmIDs()
+        if let stored = defaults.object(forKey: pendingDisarmAlarmIDsKey) {
+            guard let raw = stored as? [String], pending.count == raw.count else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        let owners = Set(alarms.flatMap { [$0.id] + ($0.activeOverride?.bridgeAlarmIDs ?? []) })
+        guard !registrations.contains(where: {
+            owners.contains($0.id) && $0.state == .scheduled && $0.schedule == nil
+        }) else { throw CocoaError(.fileReadCorruptFile) }
+        return WidgetSnapshotBuilder.make(
+            registrations: registrations, alarms: alarms, sessions: byID,
+            pendingDisarmIDs: pending, now: now
+        )
     }
 }

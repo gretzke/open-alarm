@@ -101,6 +101,7 @@ struct StopIntent: LiveActivityIntent {
         // in-process UI work sees the newest per-parent slot state.
         NotificationCenter.default.post(name: .disarmChallengeRequested, object: nil)
 
+        await WidgetSnapshotPublisher.flush()
         await requestForegroundEscalation(caseName: "unified")
         return .result()
     }

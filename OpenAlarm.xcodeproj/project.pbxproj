@@ -25,12 +25,14 @@
 		1068E5E14AAA376BDD6E846B /* L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0511AEB1608CC1DFD19C495 /* L10n.swift */; };
 		132DA05A759647BA17D5C4EF /* ShakeTaskDescriptor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F8D42FB1C4E405F01316E3D /* ShakeTaskDescriptor.swift */; };
 		146CCBAF1431CDDFB450335F /* OpenAlarmSharedDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8806D09A2BB84C05748859AD /* OpenAlarmSharedDefaults.swift */; };
+		1536B2D62B6BF085F4B1490D /* WidgetSnapshotBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAC8DE836E246984C4E52097 /* WidgetSnapshotBuilder.swift */; };
 		179076F9484760F252E62DB5 /* ringtone_dawn_motions.caf in Resources */ = {isa = PBXBuildFile; fileRef = AD764FDE354C6942E01916C4 /* ringtone_dawn_motions.caf */; };
 		1A1A6059CD55125E0841776D /* SOURCES.md in Resources */ = {isa = PBXBuildFile; fileRef = 75A5D1D8C9DD07A56B85E396 /* SOURCES.md */; };
 		1B1488ECC64F591938DEA880 /* WakeUpCheckConfirmationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4C65D29F82E70C88900C16A /* WakeUpCheckConfirmationView.swift */; };
 		1D799E25C9B080CBF25C6806 /* ringtone_classical_valkyries.caf in Resources */ = {isa = PBXBuildFile; fileRef = 54FCA00AAE46C39B52756877 /* ringtone_classical_valkyries.caf */; };
 		1EF604C81233C0A79B94813B /* ringtone_energetic_ravingenergy_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = E01F3A1A20E48E06D14E90C6 /* ringtone_energetic_ravingenergy_full.m4a */; };
 		212B68FCAA26D5F29A216BD8 /* ringtone_classical_bluedanube.caf in Resources */ = {isa = PBXBuildFile; fileRef = EC5DAE7B4013A69C5A044889 /* ringtone_classical_bluedanube.caf */; };
+		2131C8595FA8207FB9EB054E /* WidgetSnapshotPublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52FF89818379CB83AF38FC41 /* WidgetSnapshotPublisher.swift */; };
 		213B06C5B261E28D13D1FE1F /* NapCountdownLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAD33FEE543D66DEBCB7E592 /* NapCountdownLiveActivityWidget.swift */; };
 		22CC75FE635B87512828CA78 /* AlarmModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 184B0039FCD22DB7F1E75096 /* AlarmModels.swift */; };
 		245313C773278943D871E8A1 /* ringtone_dawn_dreamer.caf in Resources */ = {isa = PBXBuildFile; fileRef = B3FE74A81BB42ADDB910AEFA /* ringtone_dawn_dreamer.caf */; };
@@ -124,6 +126,7 @@
 		8CEDB46EFBC52B5C9FF7A0A6 /* MemoryTaskDescriptor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DC8A38B09C5A65762413EB5 /* MemoryTaskDescriptor.swift */; };
 		8F899C393AB24399C4E97325 /* ringtone_classic_bedsideclock.caf in Resources */ = {isa = PBXBuildFile; fileRef = 4FC2F16B5F5A09820714276E /* ringtone_classic_bedsideclock.caf */; };
 		8FA79F0AB5D2E8B852D32CB8 /* TaskModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08633EC56E1799D43A24AE9A /* TaskModels.swift */; };
+		8FFF720D510C6105D1EF0789 /* WidgetSnapshotRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE6AAEA41463F7FBCD93C5BA /* WidgetSnapshotRefresh.swift */; };
 		9019A131C1424D09904F0128 /* MemoryPatternGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF31DE975F3205E7AB2835DB /* MemoryPatternGenerator.swift */; };
 		9127A92AD957878B49EE8DFF /* ringtone_classical_cellosuite_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 3F2E456FE6128BC7BFE5532C /* ringtone_classical_cellosuite_full.m4a */; };
 		91CA1CC8023DD197638A5896 /* TaskSuccessOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C782F1015010D823E642BC5 /* TaskSuccessOverlay.swift */; };
@@ -136,6 +139,7 @@
 		9465C1CBD0145E57E07CF47F /* AlarmDefinition.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9F25B8B78A0594DE5563131 /* AlarmDefinition.swift */; };
 		952549010D26250A8200DD59 /* TaskPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47FED3CC874E76CAE49F2083 /* TaskPickerView.swift */; };
 		952BF2E2F869EA7A2821FB5B /* ringtone_energetic_voxelrevolution.caf in Resources */ = {isa = PBXBuildFile; fileRef = F41086C8E7E964C70B596FAD /* ringtone_energetic_voxelrevolution.caf */; };
+		961766CF76225BD80CA98CB8 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3CC79C1B14FAB8ED73B309E /* WidgetSnapshot.swift */; };
 		974FD79688FBEB8E7177C5D6 /* TaskContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69CD58B4B56C7061B7680177 /* TaskContainerView.swift */; };
 		97794EE39BAED4DE945EB93C /* PermissionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB134A601F559144442AC663 /* PermissionModels.swift */; };
 		98D7DE03C986859C06252DE7 /* SettingsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 804446594677F10342CA095A /* SettingsHomeView.swift */; };
@@ -157,6 +161,7 @@
 		AE8C4A61D3C065FD31237D0B /* ringtone_classic_twinbell.caf in Resources */ = {isa = PBXBuildFile; fileRef = BFC8D7E592B56E0FCDE3D9A1 /* ringtone_classic_twinbell.caf */; };
 		B0989C000AE6B7312D94112B /* ringtone_energetic_clouddancer_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 2B127C91E1252D6054E0E09A /* ringtone_energetic_clouddancer_full.m4a */; };
 		B0BDAF773EBCD409839F2123 /* ringtone_energetic_hearwhattheysay.caf in Resources */ = {isa = PBXBuildFile; fileRef = DB7226230FB508F1F44AC1C7 /* ringtone_energetic_hearwhattheysay.caf */; };
+		B2885771FDEB4C54835E1262 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3CC79C1B14FAB8ED73B309E /* WidgetSnapshot.swift */; };
 		B30D5F78AD1548EFDE655011 /* ringtone_dawn_dreamculture.caf in Resources */ = {isa = PBXBuildFile; fileRef = 7C958FB0FDDB99A00E181149 /* ringtone_dawn_dreamculture.caf */; };
 		B3932125110F499C70A42022 /* AlarmConfigurationBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6555600F045507A0C7E2B9A0 /* AlarmConfigurationBuilder.swift */; };
 		B3EDF8101A0D47C0B429C865 /* ringtone_classical_valkyries_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = EC867FDDFA2E5A20B689C098 /* ringtone_classical_valkyries_full.m4a */; };
@@ -166,6 +171,7 @@
 		B679DA30E669469341EDC973 /* ICloudAlarmSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2253D1AA94A8352510B39519 /* ICloudAlarmSettingsStore.swift */; };
 		B691F715A0CA40BAB77B4708 /* WakeUpCheckModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 589CB71EC085B22BDFDB3CC1 /* WakeUpCheckModels.swift */; };
 		B7A9F2F3F00781062F4DDBBC /* AlertReferenceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A68254B37ED88B2B332295B2 /* AlertReferenceStore.swift */; };
+		B917EDE5B117BC328A07C66B /* WidgetSnapshotBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAC8DE836E246984C4E52097 /* WidgetSnapshotBuilder.swift */; };
 		B98890CFE01FEBA4A343B377 /* RingtoneCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 898DF33D0BF7DC6AAF8F16B6 /* RingtoneCatalog.swift */; };
 		BC7C4FF99D1FD9CDB952EDF0 /* ringtone_dawn_lightthought_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 1ACB3A57D2FF9DEC7666A904 /* ringtone_dawn_lightthought_full.m4a */; };
 		BCD18D8FE0EECE24602E08BB /* ringtone_classic_digitalalarm.caf in Resources */ = {isa = PBXBuildFile; fileRef = D464C3AF2C96731316E09872 /* ringtone_classic_digitalalarm.caf */; };
@@ -182,6 +188,7 @@
 		C51C46AE71920DAA1B16253B /* BackstopSlotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E0DD4B896793968D6338FC7 /* BackstopSlotStore.swift */; };
 		C669FDD2D25E4256D2430161 /* SharedAlarmSettingsEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 672FBF5B1749EB576E198EF2 /* SharedAlarmSettingsEditor.swift */; };
 		C66E7E158C86C510683DEAB7 /* AlarmSoundLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F23ABC24B2EFA33EBE57548 /* AlarmSoundLiveActivityAttributes.swift */; };
+		C6A5B1203CF4E027616712BB /* BridgeDateCalculator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525A2ECDDC1B2BCF59BAE164 /* BridgeDateCalculator.swift */; };
 		C6E89EE4F2C9E834C6F4E5F4 /* NapEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 896CD183713535DB742DC78B /* NapEditorView.swift */; };
 		CA8A4D48C5F1FBC1B5E824B4 /* ringtone_energetic_newerwave.caf in Resources */ = {isa = PBXBuildFile; fileRef = 25C3A257CD23B71437B78E87 /* ringtone_energetic_newerwave.caf */; };
 		CB566F983A1F69B844AB6D99 /* ringtone_dawn_magicscout.caf in Resources */ = {isa = PBXBuildFile; fileRef = F549476BCB2B8DF8CA9FA439 /* ringtone_dawn_magicscout.caf */; };
@@ -199,6 +206,7 @@
 		D4A18E5AE979E432B0C56496 /* ringtone_energetic_glitterblast.caf in Resources */ = {isa = PBXBuildFile; fileRef = 84EC93E32D54DC4BAD6F0C6E /* ringtone_energetic_glitterblast.caf */; };
 		D6FBEA6EE9CC6CDEDABF8BA5 /* AlarmStoreEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8391103A3BE9CA2B22F5035 /* AlarmStoreEnvironment.swift */; };
 		D897F3522BE8349352BC07F4 /* ringtone_nature_oceanwaves_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 42231F998340B715FE14D554 /* ringtone_nature_oceanwaves_full.m4a */; };
+		D8CCA663504362286FADEBA2 /* NextRingTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB0BA06DBBF11F664DFBD22E /* NextRingTimeline.swift */; };
 		D9009973D51AFD5C5273001E /* SnoozeIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F96F41FC3F5238CCFA070204 /* SnoozeIntent.swift */; };
 		D9432E52F3D120C62E8C328D /* ScanConfigurator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2DFE585309AE1B8B5476296 /* ScanConfigurator.swift */; };
 		D988D3621CDFEFF9C76A54F7 /* ringtone_classic_churchbells.caf in Resources */ = {isa = PBXBuildFile; fileRef = 64C8D5520C1CB729C8109A1E /* ringtone_classic_churchbells.caf */; };
@@ -215,6 +223,7 @@
 		E42E4BAF0162FC5EBBEC789E /* BedsideDisplaySession+UIKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62414D7ED136F3D08E57DE51 /* BedsideDisplaySession+UIKit.swift */; };
 		E45E94D5E4298D02B5DB315B /* ringtone_nature_foreststream_full.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 253BBA6A45878A85C2E60A33 /* ringtone_nature_foreststream_full.m4a */; };
 		E4F43EFDCFA8515D85D466A0 /* AlarmSettingsCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D34BA5EB8874EFC8335CB2CF /* AlarmSettingsCore.swift */; };
+		E70B9BE3EF3E72F3B3913FCB /* WidgetSnapshotPublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52FF89818379CB83AF38FC41 /* WidgetSnapshotPublisher.swift */; };
 		E96A136E7CA9F3F90A62D336 /* ringtone_nature_rooster.caf in Resources */ = {isa = PBXBuildFile; fileRef = DEAF587CF26925D6930FCF21 /* ringtone_nature_rooster.caf */; };
 		EA175E821FEA19A50B46E979 /* PermissionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB134A601F559144442AC663 /* PermissionModels.swift */; };
 		EB1474F8BAB9C86ADF4B9637 /* AlarmScheduling.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEAF59FC336FBD5B9C75BF30 /* AlarmScheduling.swift */; };
@@ -224,6 +233,7 @@
 		ED54C150FC3EEAF957B21B37 /* AlarmConfigurationBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6555600F045507A0C7E2B9A0 /* AlarmConfigurationBuilder.swift */; };
 		EDF232D6E405E14FB4EF79BD /* ringtone_dawn_wisdominthesun.caf in Resources */ = {isa = PBXBuildFile; fileRef = 04BD1E4800B533745C7EB218 /* ringtone_dawn_wisdominthesun.caf */; };
 		EEEB563DC3AFF69901849156 /* OpenAlarmLiveActivities.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 70170ACB8DF8F857D13F0713 /* OpenAlarmLiveActivities.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		EF09A86007CD0F5A988459B1 /* NextRingTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB0BA06DBBF11F664DFBD22E /* NextRingTimeline.swift */; };
 		EF545916D675AA656A100945 /* AlarmSettingsBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF93CD79171D26C708C1FB6 /* AlarmSettingsBackup.swift */; };
 		F0F91FBC27E8977008DFFFBD /* AlarmKitScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 274973DB501D696724C65410 /* AlarmKitScheduler.swift */; };
 		F5B4C2B17273A67C4F399882 /* ShakeConfigurator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9668E7AF9A16407772B1C8D9 /* ShakeConfigurator.swift */; };
@@ -322,6 +332,7 @@
 		4F973148B1D637236F6F06CC /* OpenAlarmLiveActivities.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OpenAlarmLiveActivities.entitlements; sourceTree = "<group>"; };
 		4FC2F16B5F5A09820714276E /* ringtone_classic_bedsideclock.caf */ = {isa = PBXFileReference; path = ringtone_classic_bedsideclock.caf; sourceTree = "<group>"; };
 		525A2ECDDC1B2BCF59BAE164 /* BridgeDateCalculator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeDateCalculator.swift; sourceTree = "<group>"; };
+		52FF89818379CB83AF38FC41 /* WidgetSnapshotPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotPublisher.swift; sourceTree = "<group>"; };
 		54FCA00AAE46C39B52756877 /* ringtone_classical_valkyries.caf */ = {isa = PBXFileReference; path = ringtone_classical_valkyries.caf; sourceTree = "<group>"; };
 		555618E2070B77111BA01E91 /* AlarmStore+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AlarmStore+iOS.swift"; sourceTree = "<group>"; };
 		5693B78662FF6A36023A0EAA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -376,6 +387,7 @@
 		A33ABC03E5073EF42843F709 /* TaskSoundManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskSoundManager.swift; sourceTree = "<group>"; };
 		A68254B37ED88B2B332295B2 /* AlertReferenceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertReferenceStore.swift; sourceTree = "<group>"; };
 		AAC4F90011CEA2952C0DEC7A /* StopIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StopIntent.swift; sourceTree = "<group>"; };
+		AAC8DE836E246984C4E52097 /* WidgetSnapshotBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotBuilder.swift; sourceTree = "<group>"; };
 		AB8E36AF350C3651C9B6A7BF /* AppRoutePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRoutePolicy.swift; sourceTree = "<group>"; };
 		AD764FDE354C6942E01916C4 /* ringtone_dawn_motions.caf */ = {isa = PBXFileReference; path = ringtone_dawn_motions.caf; sourceTree = "<group>"; };
 		ADD3CAAA5BEC0C213FA2110A /* TaskDescriptor+Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TaskDescriptor+Views.swift"; sourceTree = "<group>"; };
@@ -384,6 +396,7 @@
 		B01A0C795DA6BC983D2B110B /* ringtone_classical_cellosuite.caf */ = {isa = PBXFileReference; path = ringtone_classical_cellosuite.caf; sourceTree = "<group>"; };
 		B0511AEB1608CC1DFD19C495 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10n.swift; sourceTree = "<group>"; };
 		B186AAD75B89CF765141943F /* OnboardingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingEngine.swift; sourceTree = "<group>"; };
+		B3CC79C1B14FAB8ED73B309E /* WidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshot.swift; sourceTree = "<group>"; };
 		B3FE74A81BB42ADDB910AEFA /* ringtone_dawn_dreamer.caf */ = {isa = PBXFileReference; path = ringtone_dawn_dreamer.caf; sourceTree = "<group>"; };
 		B69D30D8FB6982C26A6AE32D /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
 		B70862277833BF001ABA7BBE /* AlarmStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlarmStore.swift; sourceTree = "<group>"; };
@@ -417,6 +430,7 @@
 		E8391103A3BE9CA2B22F5035 /* AlarmStoreEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlarmStoreEnvironment.swift; sourceTree = "<group>"; };
 		E9ACF85F89CF9D011BF26A5E /* OpenAlarm.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = OpenAlarm.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E9F25B8B78A0594DE5563131 /* AlarmDefinition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlarmDefinition.swift; sourceTree = "<group>"; };
+		EB0BA06DBBF11F664DFBD22E /* NextRingTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextRingTimeline.swift; sourceTree = "<group>"; };
 		EC5DAE7B4013A69C5A044889 /* ringtone_classical_bluedanube.caf */ = {isa = PBXFileReference; path = ringtone_classical_bluedanube.caf; sourceTree = "<group>"; };
 		EC867FDDFA2E5A20B689C098 /* ringtone_classical_valkyries_full.m4a */ = {isa = PBXFileReference; path = ringtone_classical_valkyries_full.m4a; sourceTree = "<group>"; };
 		EE2C8CF871CAFC34471270A1 /* ringtone_nature_oceanwaves.caf */ = {isa = PBXFileReference; path = ringtone_nature_oceanwaves.caf; sourceTree = "<group>"; };
@@ -435,6 +449,7 @@
 		FB134A601F559144442AC663 /* PermissionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionModels.swift; sourceTree = "<group>"; };
 		FBEBADE083B2A5AEB4973E85 /* ringtone_energetic_ravingenergy.caf */ = {isa = PBXFileReference; path = ringtone_energetic_ravingenergy.caf; sourceTree = "<group>"; };
 		FC40F84E067C384FC2E6E584 /* AdaptiveScreenScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveScreenScrollView.swift; sourceTree = "<group>"; };
+		FE6AAEA41463F7FBCD93C5BA /* WidgetSnapshotRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotRefresh.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -573,6 +588,8 @@
 				8261AEDC3C7E2357DBDAE53F /* ObjectScanner.swift */,
 				30A4F32DD5585DAC4885AD99 /* OpenAlarmNotificationDelegate.swift */,
 				0CC95C421FBD8CD3AEE0C50A /* PedometerService.swift */,
+				52FF89818379CB83AF38FC41 /* WidgetSnapshotPublisher.swift */,
+				FE6AAEA41463F7FBCD93C5BA /* WidgetSnapshotRefresh.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -719,6 +736,8 @@
 				EEAF59FC336FBD5B9C75BF30 /* AlarmScheduling.swift */,
 				D063C3267CB009AC3D00E6D2 /* AlarmStateMachine.swift */,
 				525A2ECDDC1B2BCF59BAE164 /* BridgeDateCalculator.swift */,
+				EB0BA06DBBF11F664DFBD22E /* NextRingTimeline.swift */,
+				AAC8DE836E246984C4E52097 /* WidgetSnapshotBuilder.swift */,
 			);
 			path = Scheduling;
 			sourceTree = "<group>";
@@ -834,6 +853,7 @@
 				FB134A601F559144442AC663 /* PermissionModels.swift */,
 				898DF33D0BF7DC6AAF8F16B6 /* RingtoneCatalog.swift */,
 				589CB71EC085B22BDFDB3CC1 /* WakeUpCheckModels.swift */,
+				B3CC79C1B14FAB8ED73B309E /* WidgetSnapshot.swift */,
 				B1B438C2BD73839A8DF5805A /* TaskLogic */,
 			);
 			path = Models;
@@ -1059,12 +1079,14 @@
 				B7A9F2F3F00781062F4DDBBC /* AlertReferenceStore.swift in Sources */,
 				CCBF4BEA484F37E743B3C135 /* AppRoute.swift in Sources */,
 				C51C46AE71920DAA1B16253B /* BackstopSlotStore.swift in Sources */,
+				C6A5B1203CF4E027616712BB /* BridgeDateCalculator.swift in Sources */,
 				47C904E0E9C74855B52C6167 /* IntentDiagnostics.swift in Sources */,
 				932D7EAAFFA2AEA686960147 /* LastRingtoneStore.swift in Sources */,
 				F7682DE307E3D1A4C0AC4614 /* NapCountdownLiveActivityAttributes.swift in Sources */,
 				D103B10F135185661E92DB3A /* NapCountdownLiveActivityManager.swift in Sources */,
 				213B06C5B261E28D13D1FE1F /* NapCountdownLiveActivityWidget.swift in Sources */,
 				6836111E5DBAA81266281BB4 /* NapLiveActivityIntents.swift in Sources */,
+				D8CCA663504362286FADEBA2 /* NextRingTimeline.swift in Sources */,
 				A6750E2F65C98C2A64549F3C /* OpenAlarmControls.swift in Sources */,
 				8346F3565E43AE8420A474E1 /* OpenAlarmSharedDefaults.swift in Sources */,
 				935D7EBE5898D11D72E6E2F7 /* OpenAlarmTheme.swift in Sources */,
@@ -1074,6 +1096,9 @@
 				D9009973D51AFD5C5273001E /* SnoozeIntent.swift in Sources */,
 				6CC600452F7D147D34FD2A03 /* StopIntent.swift in Sources */,
 				38D1B22992471C686A15645F /* WakeUpCheckModels.swift in Sources */,
+				B2885771FDEB4C54835E1262 /* WidgetSnapshot.swift in Sources */,
+				1536B2D62B6BF085F4B1490D /* WidgetSnapshotBuilder.swift in Sources */,
+				E70B9BE3EF3E72F3B3913FCB /* WidgetSnapshotPublisher.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1142,6 +1167,7 @@
 				3033CE1DBADAA18ED7564BAA /* NapDurationPicker.swift in Sources */,
 				C6E89EE4F2C9E834C6F4E5F4 /* NapEditorView.swift in Sources */,
 				6C8E383F167FCA06BCD90369 /* NapLiveActivityIntents.swift in Sources */,
+				EF09A86007CD0F5A988459B1 /* NextRingTimeline.swift in Sources */,
 				9998C36BC27B0AE89D0335C0 /* NotificationPermissionService.swift in Sources */,
 				B576988177A89C0732E710A7 /* ObjectScanner.swift in Sources */,
 				50CB7AF7439A5E70F2A2C493 /* OnboardingEngine+iOS.swift in Sources */,
@@ -1184,6 +1210,10 @@
 				91CA1CC8023DD197638A5896 /* TaskSuccessOverlay.swift in Sources */,
 				1B1488ECC64F591938DEA880 /* WakeUpCheckConfirmationView.swift in Sources */,
 				B691F715A0CA40BAB77B4708 /* WakeUpCheckModels.swift in Sources */,
+				961766CF76225BD80CA98CB8 /* WidgetSnapshot.swift in Sources */,
+				B917EDE5B117BC328A07C66B /* WidgetSnapshotBuilder.swift in Sources */,
+				2131C8595FA8207FB9EB054E /* WidgetSnapshotPublisher.swift in Sources */,
+				8FFF720D510C6105D1EF0789 /* WidgetSnapshotRefresh.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

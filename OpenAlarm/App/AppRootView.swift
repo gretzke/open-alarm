@@ -79,10 +79,12 @@ struct AppRootView: View {
             onboardingEngine.recheckReusableScreens()
         }
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background { WidgetSnapshotRefresh.enteredBackground() }
             guard newPhase == .active else {
                 appOpenTask = nil
                 return
             }
+            WidgetSnapshotPublisher.installed?.refresh(force: true)
             onboardingEngine.handleAppOpened()
             refreshOnOpen()
             Task { await evaluateWakeCheckPermissionGuard() }
@@ -224,7 +226,7 @@ struct AppRootView: View {
                 alreadyPresented: root.presentedViewController != nil || destination != nil || presentingWakeFlow
             )
             guard let target = AppRoutePolicy.destination(for: route, context: context) else { return }
-            if target != .alarmTab { bedsideNapID = nil }
+            if route == .alarms || target != .alarmTab { bedsideNapID = nil }
             destination = target
         }
     }
