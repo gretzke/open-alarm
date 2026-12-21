@@ -150,6 +150,14 @@ Requirement IDs (`R-x.y`) are for referencing from the refactor plan.
 - **R-12.4** `remoteStates` (AlarmKit `Alarm.State` per ID) is maintained for UI display from the update stream / on foreground.
 - **R-12.5** `AlertReferenceStore` is a per-key cross-process registry, not mutable model state: active AlarmKit IDs always retain their references. On the existing app-side sweep, a non-active decoded reference remains only when its `parentAlarmID` is still a live model alarm and its expected fire date is in `(now − 24h, now]`; future non-active references, expired references, and legacy parentless references are removed. This keeps recent fired registrations resolvable while bounding history; no new cleanup job is introduced.
 
+### Next Alarm widget
+
+The app publishes a versioned snapshot in one App Group defaults key. The widget only reads that snapshot. A missing, corrupt or unsupported snapshot and a failed AlarmKit read show an unavailable symbol. Only a verified empty schedule opens the new alarm editor on tap. Other states open the Alarm tab through `openalarm://alarms`, closing the nap bedside view. The same presentation and wake-flow guards apply as for the controls.
+
+For each saved alarm the widget takes the earliest future registration under its own ID or a current bridge ID. It ignores try-outs, orphan registrations and disarm backstops. Fixed registrations such as snoozes, naps and bridges keep their instant. A one-time wall-clock schedule keeps its first publication as the reference for a single occurrence. Weekly schedules use the bridge occurrence search in the local calendar, including while alerting. Open tasks alone never project a replacement registration. During a wake-up check the parent ID is a backup. Only an enabled repeating alarm without an override projects a weekly occurrence after the deadline. Overrides use the remaining bridges.
+
+Persistence writes and AlarmKit updates request a refresh. The publisher serializes reads and repeats after a change during a run. It reloads WidgetKit when the rings change and always on scene activation, backgrounding and significant time or time zone changes. Intents flush after scheduling or cancellation. The timeline advances at local midnight and each first ring, with an unavailable entry at the first unrepresented transition or 48 hours, within a 12-entry limit. WidgetKit controls actual delivery.
+
 ## 13. Cold start & reconciliation
 
 - **R-13.1** On init: migrate store if needed, load settings + alarms + wake-check sessions, rebuild runtime phases, subscribe to `alarmUpdates`, register notification category, disable the Live-Activity toggle if system-level authorization is off.

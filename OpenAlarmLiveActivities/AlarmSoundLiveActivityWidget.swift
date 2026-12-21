@@ -12,6 +12,7 @@ struct OpenAlarmLiveActivitiesBundle: WidgetBundle {
     var body: some Widget {
         AlarmSoundLiveActivityWidget()
         NapCountdownLiveActivityWidget()
+        NextAlarmWidget()
         NewAlarmControl()
         NapControl()
     }
