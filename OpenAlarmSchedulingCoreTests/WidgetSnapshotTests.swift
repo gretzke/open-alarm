@@ -3,12 +3,6 @@ import XCTest
 
 @MainActor
 final class WidgetSnapshotTests: ActiveOccurrenceTestCase {
-    override func launchStore(manager: FinishAlarmManager? = nil, defaults: UserDefaults? = nil) -> AlarmStore {
-        // Injected suites skip the app's first-launch migration.
-        (defaults ?? self.defaults).set(true, forKey: AlarmPersistence.appGroupMigrationKey)
-        return super.launchStore(manager: manager, defaults: defaults)
-    }
-
     private func snapshot(at now: Date = .now) throws -> WidgetSnapshot {
         try persistence.widgetSnapshot(registrations: manager.alarms, now: now)
     }
@@ -208,10 +202,17 @@ extension WidgetSnapshotTests {
         }
     }
 
-    func testSnapshotNeedsReadableDefaultsAndValidPendingIDs() throws {
-        XCTAssertThrowsError(try snapshot())
-        defaults.set(true, forKey: AlarmPersistence.appGroupMigrationKey)
+    func testMissingAlarmKeyIsEmptyOnlyWithoutRegistrations() throws {
+        let registration = ScheduledAlarm(id: UUID(), state: .scheduled,
+                                          schedule: .relative(hour: 7, minute: 0, repeatDays: []))
         XCTAssertTrue(try snapshot().rings.isEmpty)
+        XCTAssertThrowsError(try persistence.widgetSnapshot(registrations: [registration], now: .now))
+        defaults.set(true, forKey: "OPENALARM_APP_GROUP_STORE_MIGRATED_V1")
+        XCTAssertTrue(try snapshot().rings.isEmpty)
+        XCTAssertThrowsError(try persistence.widgetSnapshot(registrations: [registration], now: .now))
+    }
+
+    func testSnapshotNeedsValidPendingIDs() throws {
         let key = "OPENALARM_PENDING_DISARM_ALARM_IDS_V1"
         let id = UUID().uuidString
         for invalid in [[id, id], [id, "invalid"]] {
@@ -223,7 +224,6 @@ extension WidgetSnapshotTests {
     }
 
     func testPersistenceSavesPublishWithoutManualRefresh() async throws {
-        defaults.set(true, forKey: AlarmPersistence.appGroupMigrationKey)
         let store = WidgetSnapshotStore(defaults: defaults)
         let alarm = UserAlarm(trigger: .time(hour: 7, minute: 0))
         let registration = ScheduledAlarm(id: alarm.id, state: .scheduled, schedule: .runtimeSchedule(for: alarm))

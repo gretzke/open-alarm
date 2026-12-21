@@ -48,6 +48,19 @@ struct NextRingTimelineTests {
         #expect(NextRingResolver.rings(in: snapshot, after: first, calendar: london).isEmpty)
     }
 
+    @Test func travelAfterTheOriginalRingDoesNotPromiseTomorrow() throws {
+        let paris = try calendar("Europe/Paris")
+        let start = try instant("2026-12-21T06:30:00Z")
+        let fire = try instant("2026-12-21T07:00:00Z")
+        let snapshot = WidgetSnapshot(publishedAt: start, rings: [wall(7, 0, weekly: false)],
+                                      timeZoneIdentifier: "Europe/London")
+        let before = NextRingTimeline(snapshot: snapshot, now: start, calendar: paris)
+        #expect(before.entries.last == .init(date: fire, state: .unavailable))
+        let now = fire.addingTimeInterval(30)
+        let after = NextRingTimeline(snapshot: snapshot, now: now, calendar: paris)
+        #expect(after.entries == [.init(date: now, state: .unavailable)])
+    }
+
     @Test @MainActor func oneTimeTravelNeedsARegistrationAfterTheLocalOccurrence() async throws {
         let london = try calendar("Europe/London")
         let paris = try calendar("Europe/Paris")
@@ -56,13 +69,14 @@ struct NextRingTimelineTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = WidgetSnapshotStore(defaults: defaults)
         let alarm = wall(7, 0, weekly: false)
-        for (origin, destination, start, fire) in [
-            (paris, london, "2026-12-21T06:30:00Z", "2026-12-21T07:00:00Z"),
-            (london, paris, "2026-12-21T05:30:00Z", "2026-12-21T06:00:00Z")
+        for (origin, destination, start, fire, delay) in [
+            (paris, london, "2026-12-21T06:30:00Z", "2026-12-21T07:00:00Z", 30.0),
+            (paris, london, "2026-12-21T06:30:00Z", "2026-12-21T07:00:00Z", 61.0),
+            (london, paris, "2026-12-21T05:30:00Z", "2026-12-21T06:00:00Z", 61.0)
         ] {
             let published = try instant(start)
             let localFire = try instant(fire)
-            let now = localFire.addingTimeInterval(61)
+            let now = localFire.addingTimeInterval(delay)
             let initial = WidgetSnapshot(publishedAt: published, rings: [alarm], timeZoneIdentifier: origin.timeZone.identifier)
             let before = NextRingTimeline(snapshot: initial, now: published, calendar: destination)
             #expect(before.entries.last == .init(date: localFire, state: .unavailable))
@@ -138,6 +152,19 @@ struct NextRingTimelineTests {
         let missing = NextRingTimeline(snapshot: nil, now: now, calendar: calendar)
         #expect(missing.entries == [.init(date: now, state: .unavailable)])
         #expect(missing.reloadAt == now.addingTimeInterval(900))
+    }
+
+    @Test func reloadAtImminentDeadline() throws {
+        let now = try instant("2026-12-21T04:30:00Z")
+        let zone = try calendar("UTC")
+        for seconds in [1.0, 300.0, 301.0] {
+            let deadline = now.addingTimeInterval(seconds)
+            var projection = wall(7, 0)
+            projection.startsAfter = deadline
+            let snapshot = WidgetSnapshot(publishedAt: now, rings: [projection])
+            let timeline = NextRingTimeline(snapshot: snapshot, now: now, calendar: zone)
+            #expect(timeline.reloadAt == (seconds <= 300 ? deadline : now.addingTimeInterval(1)))
+        }
     }
 
     @Test func labelsAcrossMidnightAndShortDay() throws {

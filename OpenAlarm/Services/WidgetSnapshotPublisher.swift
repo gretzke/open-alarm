@@ -89,26 +89,29 @@ final class WidgetSnapshotPublisher {
 }
 
 private extension WidgetSnapshot {
+    static let ringGracePeriod: TimeInterval = 60
+
     mutating func preserveReferences(from previous: WidgetSnapshot?) {
         var calendar = Calendar.current
         if let zone = TimeZone(identifier: timeZoneIdentifier) { calendar.timeZone = zone }
         for index in rings.indices {
             let ring = rings[index]
             guard case .wallClock(let hour, let minute, let days) = ring.schedule, days.isEmpty else { continue }
-            if let previous, let old = previous.rings.first(where: {
+            rings[index].oneTimeReference = publishedAt
+            guard let previous, let old = previous.rings.first(where: {
                 $0.alarmID == ring.alarmID && $0.schedule == ring.schedule
-            }) {
-                let reference = old.oneTimeReference ?? previous.publishedAt
-                let fire = NextRingResolver.oneTimeDate(hour: hour, minute: minute, after: reference, calendar: calendar)
-                // Only scheduled one-time registrations reach the publisher.
-                // Keep the original anchor during the minute of the ring.
-                if let fire, publishedAt.timeIntervalSince(fire) <= 60 {
-                    rings[index].oneTimeReference = reference
-                } else {
-                    rings[index].oneTimeReference = publishedAt
-                }
-            } else {
-                rings[index].oneTimeReference = publishedAt
+            }) else { continue }
+            let reference = old.oneTimeReference ?? previous.publishedAt
+            // A still-future original ring cannot be in its grace period after travel.
+            if previous.timeZoneIdentifier != timeZoneIdentifier,
+               let original = NextRingResolver.oneTimeDate(
+                   hour: hour, minute: minute, after: reference, calendar: calendar,
+                   timeZoneIdentifier: previous.timeZoneIdentifier
+               ), original > publishedAt { continue }
+
+            if let fire = NextRingResolver.oneTimeDate(hour: hour, minute: minute, after: reference, calendar: calendar),
+               publishedAt.timeIntervalSince(fire) <= Self.ringGracePeriod {
+                rings[index].oneTimeReference = reference
             }
         }
     }

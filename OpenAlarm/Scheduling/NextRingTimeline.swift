@@ -9,8 +9,15 @@ struct NextRing: Equatable, Identifiable, Sendable {
 }
 
 enum NextRingResolver {
-    static func oneTimeDate(hour: Int, minute: Int, after reference: Date, calendar: Calendar) -> Date? {
-        calendar.nextDate(
+    static func oneTimeDate(
+        hour: Int, minute: Int, after reference: Date, calendar: Calendar, timeZoneIdentifier: String? = nil
+    ) -> Date? {
+        var calendar = calendar
+        if let timeZoneIdentifier {
+            guard let zone = TimeZone(identifier: timeZoneIdentifier) else { return nil }
+            calendar.timeZone = zone
+        }
+        return calendar.nextDate(
             after: reference, matching: DateComponents(hour: hour, minute: minute, second: 0),
             matchingPolicy: .nextTime, repeatedTimePolicy: .first
         )
@@ -24,9 +31,11 @@ enum NextRingResolver {
             if let deadline = ring.startsAfter { return deadline }
             guard changedZone, case .wallClock(let hour, let minute, let days) = ring.schedule,
                   days.isEmpty else { return nil }
-            return oneTimeDate(
-                hour: hour, minute: minute, after: ring.oneTimeReference ?? snapshot.publishedAt, calendar: calendar
-            )
+            let reference = ring.oneTimeReference ?? snapshot.publishedAt
+            guard let local = oneTimeDate(hour: hour, minute: minute, after: reference, calendar: calendar),
+                  let original = oneTimeDate(hour: hour, minute: minute, after: reference, calendar: calendar,
+                                             timeZoneIdentifier: snapshot.timeZoneIdentifier) else { return .distantPast }
+            return min(local, original)
         }.min()
     }
 
@@ -96,8 +105,9 @@ struct NextRingTimeline: Sendable {
         }
         result.append(Entry(date: cursor, state: .unavailable))
         entries = result
+        let advanceReload = cursor.addingTimeInterval(-300)
         reloadAt = cursor == now ? now.addingTimeInterval(900)
-            : min(now.addingTimeInterval(3600), cursor.addingTimeInterval(-300))
+            : min(now.addingTimeInterval(3600), advanceReload > now ? advanceReload : cursor)
     }
 }
 

@@ -6,7 +6,7 @@ import os
 
 final class AlarmPersistence: Sendable {
     private static let logger = Logger(subsystem: "com.openalarm", category: "AlarmPersistence")
-    static let appGroupMigrationKey = "OPENALARM_APP_GROUP_STORE_MIGRATED_V1"
+    private static let appGroupMigrationKey = "OPENALARM_APP_GROUP_STORE_MIGRATED_V1"
 
     static let shared = AlarmPersistence(defaults: OpenAlarmSharedDefaults.userDefaults)
 
@@ -322,14 +322,16 @@ extension AlarmPersistence {
     // Widget reads must distinguish corrupt data from an empty collection.
     // Avoid the recovery writes of loadUserAlarms on this path.
     func widgetSnapshot(registrations: [ScheduledAlarm], now: Date) throws -> WidgetSnapshot {
-        func decode<T: Decodable>(_ key: String, fallback: T) throws -> T {
-            guard let object = defaults.object(forKey: key) else { return fallback }
+        func decode<T: Decodable>(_ key: String, fallback: T?) throws -> T {
+            guard let object = defaults.object(forKey: key) else {
+                guard let fallback else { throw CocoaError(.fileReadNoPermission) }
+                return fallback
+            }
             guard let data = object as? Data else { throw CocoaError(.fileReadCorruptFile) }
             return try JSONDecoder().decode(T.self, from: data)
         }
-        // Before first unlock even an established suite can look empty.
-        guard defaults.bool(forKey: Self.appGroupMigrationKey) else { throw CocoaError(.fileReadNoPermission) }
-        let alarms = try decode(userAlarmsKey, fallback: [UserAlarm]())
+        // Before first unlock even a migrated suite can look empty despite live registrations.
+        let alarms = try decode(userAlarmsKey, fallback: registrations.isEmpty ? [UserAlarm]() : nil)
         let sessions = try decode(wakeCheckSessionsKey, fallback: [WakeCheckSession]())
         let byID = Dictionary(sessions.map { ($0.alarmID, $0) }, uniquingKeysWith: { first, _ in first })
         guard byID.count == sessions.count else { throw CocoaError(.fileReadCorruptFile) }
