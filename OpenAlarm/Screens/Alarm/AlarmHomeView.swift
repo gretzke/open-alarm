@@ -2,6 +2,7 @@ import Combine
 import SwiftUI
 
 struct AlarmHomeView: View {
+    @Binding var destination: AppRoutePolicy.Destination?
     var onPresentNapBedside: (UUID) -> Void = { _ in }
     @EnvironmentObject private var alarmStore: AlarmStore
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -39,6 +40,18 @@ struct AlarmHomeView: View {
             }
             .onReceive(timer) { tick in
                 now = tick
+            }
+        }
+        .onChange(of: destination, initial: true) { _, target in
+            guard let target else { return }
+            defer { destination = nil }
+            guard editorRoute == nil, !isPresentingNapEditor,
+                  !alarmStore.isWakeFlowActive(now: .now) else { return }
+            switch target {
+            case .alarmEditor: presentEditor(.create)
+            case .napEditor:
+                if !alarmStore.isNapInUse(now: .now) { isPresentingNapEditor = true }
+            case .alarmTab: break
             }
         }
         .sheet(item: $editorRoute) { route in

@@ -19,6 +19,7 @@ Website: [tryopenalarm.com](https://tryopenalarm.com)
 - A rolling five-alarm bridge window to make overrides resilient
 - Math, memory, shake, step-counting, and object-scanning disarm challenges
 - A wake-up check that can re-trigger an alarm when it is not confirmed
+- Control Center controls that open the new alarm and nap editors
 - Nap timers with pause, resume, extend, and Live Activity controls
 - A bedside nap countdown with a dawn glow during the final five minutes
 - Landscape layouts and fold-aware full-screen content on iPhone Duo

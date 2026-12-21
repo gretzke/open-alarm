@@ -6,12 +6,15 @@ struct AppRootView: View {
     // stays current with intent-driven writes without a store reference.
     @StateObject private var onboardingEngine = OnboardingEngine(alarmPersistence: .shared)
     @StateObject private var alarmStore = AlarmStore()
+    @ObservedObject private var inbox = AppRouteInbox.shared
+    @State private var destination: AppRoutePolicy.Destination?
+    @State private var appOpenTask: Task<Void, Never>?
     @State private var showWakeCheckPermissionDeniedPrompt = false
     @State private var bedsideNapID: UUID?
     @State private var bedsideDisplaySession = BedsideDisplaySession()
 #if DEBUG
-    @State private var debugChallenge = DebugLaunchPresentation.challengeFromArguments()
-    @State private var debugWakeCheck = DebugLaunchPresentation.wakeCheckFromArguments()
+    @State private var debugChallenge: DisarmPresentation?
+    @State private var debugWakeCheck: WakeUpCheckConfirmationPresentation?
 #endif
 
     var body: some View {
@@ -20,7 +23,7 @@ struct AppRootView: View {
                 OnboardingFlowView(engine: onboardingEngine)
                     .environmentObject(alarmStore)
             } else {
-                MainTabView(onPresentNapBedside: { bedsideNapID = $0 })
+                MainTabView(destination: $destination, onPresentNapBedside: { bedsideNapID = $0 })
                     .environmentObject(alarmStore)
             }
         }
@@ -43,11 +46,14 @@ struct AppRootView: View {
         .onChange(of: alarmStore.activeNap?.id) { _, id in
             if id != bedsideNapID { bedsideNapID = nil }
         }
-        .onChange(of: alarmStore.disarmPresentation?.id) { _, id in
-            if id != nil { bedsideNapID = nil }
+        .onChange(of: presentingWakeFlow) { _, presenting in
+            if presenting {
+                destination = nil
+                bedsideNapID = nil
+            }
         }
-        .onChange(of: alarmStore.wakeUpCheckConfirmationPresentation?.id) { _, id in
-            if id != nil { bedsideNapID = nil }
+        .onChange(of: inbox.submittedAt) { _, _ in
+            takeRouteIfActive()
         }
         .onAppear {
             onboardingEngine.attachNotificationPermissionStatusProvider { [weak store = alarmStore] in
@@ -55,15 +61,18 @@ struct AppRootView: View {
             }
             completeRestoredSettingsOnboardingIfNeeded()
             onboardingEngine.handleAppOpened()
-            Task { await alarmStore.handleAppOpened() }
-            evaluateWakeCheckPermissionGuard()
+            // The store only presents pending tasks and checks in a foreground scene.
+            if scenePhase == .active {
+                refreshOnOpen()
+                takeRouteIfActive()
+            }
         }
         .onChange(of: alarmStore.restoredAlarmSettingsFromICloud) { _, restored in
             guard restored else {
                 return
             }
             completeRestoredSettingsOnboardingIfNeeded()
-            evaluateWakeCheckPermissionGuard()
+            Task { await evaluateWakeCheckPermissionGuard() }
         }
         .onChange(of: alarmStore.notificationPermissionStatus) { _, _ in
             onboardingEngine.recheckReusableScreens()
@@ -73,19 +82,25 @@ struct AppRootView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else {
+                appOpenTask = nil
                 return
             }
             onboardingEngine.handleAppOpened()
-            Task { await alarmStore.handleAppOpened() }
-            evaluateWakeCheckPermissionGuard()
+            refreshOnOpen()
+            takeRouteIfActive()
         }
         .onOpenURL { url in
+            if let route = AppRoute(url: url) {
+                inbox.submit(route)
+                return
+            }
             guard url.scheme == "openalarm" else {
                 return
             }
             onboardingEngine.handleAppOpened()
+            let refresh = refreshOnOpen()
             Task {
-                await alarmStore.handleAppOpened()
+                await refresh.value
                 await alarmStore.handleOpenURL(url)
             }
         }
@@ -120,6 +135,16 @@ struct AppRootView: View {
                 .environmentObject(alarmStore)
         }
 #if DEBUG
+        .task {
+            guard debugChallenge == nil, debugWakeCheck == nil else { return }
+            let arguments = ProcessInfo.processInfo.arguments
+            if let index = arguments.firstIndex(of: "uitestPresentationDelay"),
+               let seconds = arguments.dropFirst(index + 1).first.flatMap(Double.init) {
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            }
+            debugChallenge = DebugLaunchPresentation.challengeFromArguments()
+            debugWakeCheck = DebugLaunchPresentation.wakeCheckFromArguments()
+        }
         .fullScreenCover(item: $debugChallenge) { presentation in
             TaskContainerView(
                 alarm: presentation.alarm,
@@ -148,13 +173,62 @@ struct AppRootView: View {
         return nap
     }
 
-    private func evaluateWakeCheckPermissionGuard() {
-        // Don't show permission prompts during a disarm challenge
-        guard alarmStore.disarmPresentation == nil else { return }
-        Task { @MainActor in
-            let shouldPresent = await alarmStore.shouldPresentWakeCheckPermissionDeniedPromptOnLaunch()
-            guard alarmStore.disarmPresentation == nil else { return }
-            showWakeCheckPermissionDeniedPrompt = shouldPresent
+    private var presentingWakeFlow: Bool {
+#if DEBUG
+        if debugChallenge != nil || debugWakeCheck != nil { return true }
+#endif
+        return alarmStore.disarmPresentation != nil || alarmStore.wakeUpCheckConfirmationPresentation != nil
+    }
+
+    @discardableResult
+    private func refreshOnOpen() -> Task<Void, Never> {
+        if let appOpenTask { return appOpenTask }
+        let refresh = Task {
+            await alarmStore.handleAppOpened()
+            if !UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }) {
+                appOpenTask = nil
+            }
+            await evaluateWakeCheckPermissionGuard()
+        }
+        appOpenTask = refresh
+        return refresh
+    }
+
+    private func evaluateWakeCheckPermissionGuard() async {
+        guard !presentingWakeFlow else { return }
+        let shouldPresent = await alarmStore.shouldPresentWakeCheckPermissionDeniedPromptOnLaunch()
+        guard !presentingWakeFlow else { return }
+#if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("uitestPresentPermissionPrompt") {
+            showWakeCheckPermissionDeniedPrompt = true
+            return
+        }
+#endif
+        showWakeCheckPermissionDeniedPrompt = shouldPresent
+    }
+
+    private func takeRouteIfActive() {
+        guard scenePhase == .active, let submittedAt = inbox.submittedAt,
+              let route = inbox.take() else { return }
+        let refresh = refreshOnOpen()
+        Task {
+            await refresh.value
+            guard let window = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })?.keyWindow,
+                  let root = window.rootViewController,
+                  inbox.isCurrent(submittedAt) else { return }
+            let now = Date.now
+            let context = AppRoutePolicy.Context(
+                onboardingActive: onboardingEngine.isPresentingOnboarding,
+                wakeFlowActive: presentingWakeFlow || alarmStore.isWakeFlowActive(now: now),
+                permissionPromptActive: showWakeCheckPermissionDeniedPrompt,
+                alreadyPresented: root.presentedViewController != nil || destination != nil,
+                napInUse: alarmStore.isNapInUse(now: now)
+            )
+            guard let target = AppRoutePolicy.destination(for: route, context: context) else { return }
+            if target != .alarmTab { bedsideNapID = nil }
+            destination = target
         }
     }
 

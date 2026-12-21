@@ -120,6 +120,7 @@ Requirement IDs (`R-x.y`) are for referencing from the refactor plan.
 - **R-9.4** All nap mutations sync the nap countdown Live Activity; delete stops it.
 - **R-9.5** Same operations are available from the Live Activity via `LiveActivityIntent`s (app process): `NapExtendIntent`, `NapPauseIntent`, `NapResumeIntent`, `NapDeleteIntent` — each loads persistence, mutates, saves, stops/cancels/schedules AlarmKit directly, and syncs/stops the Live Activity. `NapDeleteIntent` also removes its pending-disarm entry and clears/stops/cancels that nap's per-parent backstop slot. Missing nap → the Live Activity is stopped.
 - **R-9.6** Deep link: `openalarm://nap/extend?minutes=N[&id=UUID]` extends the active nap (ID match optional but enforced when present).
+- `openalarm://alarm/new` and `openalarm://nap/new` open the corresponding editor. The Control Center buttons request the same screens. Neither route saves or schedules anything. A running or paused nap or a nap with a wake check keeps the Nap control on the Alarm tab. The app drops requests during onboarding, ringing, pending or open tasks, a due wake check, a permission prompt or another presentation. Requests expire after 60 seconds.
 - **R-9.7** Nap snooze (via SnoozeIntent) moves `fixedTriggerDate` and clears pause state (R-5.3).
 
 ## 10. Try-out alarms
