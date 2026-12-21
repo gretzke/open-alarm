@@ -476,3 +476,93 @@ extension StopWithoutAppTests {
         assertWeekly(o.alarm, "next day")
     }
 }
+
+extension StopWithoutAppTests {
+    func testChangesWithOpenTasksBeforeAndAfterRelaunch() async throws {
+        enum Change: CaseIterable { case settings, edit, modify, skip }
+        tasks = true
+        for change in Change.allCases {
+            let o = try await readyToStop()
+            try await performStopIntent(o.id)
+            let store = await openChallenge(o.id)
+            let slot = try backstop(for: o.id)
+            assertWeekly(o.alarm, "Stop", backstop: slot)
+            let before = manager.calls
+            var draft = AlarmDraft(alarm: o.alarm)
+            draft.time = .now.addingTimeInterval(7200)
+            switch change {
+            case .settings:
+                try await changeSettings(Occurrence(kind: .repeating, alarm: o.alarm, store: store))
+            case .edit:
+                try await store.updateAlarm(o.alarm, with: draft)
+            case .modify:
+                try await store.updateNextAlarmOccurrence(o.alarm, with: draft)
+            case .skip:
+                try await store.setAlarmEnabled(o.alarm, enabled: false, skipNext: true)
+            }
+
+            // These are the only registrations available if the app never reopens.
+            let saved = try XCTUnwrap(persistence.loadUserAlarms().first)
+            XCTAssertEqual(persistence.loadPendingDisarmAlarmIDs(), [o.id])
+            XCTAssertEqual(try backstop(for: o.id), slot)
+            XCTAssertEqual(store.disarmPresentation?.id, o.id)
+            let ids = Set(saved.activeOverride?.bridgeAlarmIDs ?? [])
+            let dates = try bridgeDates(ids)
+            if change == .settings || change == .edit {
+                XCTAssertEqual(manager.calls, before)
+                assertWeekly(o.alarm, "before finish", backstop: slot)
+                assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+                if change == .edit { XCTAssertNotEqual(saved.trigger, o.alarm.trigger) }
+            } else {
+                XCTAssertEqual(Set(manager.requests.keys), ids.union([slot]))
+                XCTAssertEqual(ids.count, SchedulingConstants.bridgeWindowSize)
+                XCTAssertEqual(Set(dates).count, ids.count)
+                let first = try XCTUnwrap(dates.first)
+                if change == .modify {
+                    XCTAssertEqual(first, saved.nextTriggerOverrideDate)
+                    let components: Set<Calendar.Component> = [.hour, .minute]
+                    XCTAssertEqual(Calendar.current.dateComponents(components, from: first),
+                                   Calendar.current.dateComponents(components, from: draft.time))
+                } else {
+                    let anchor = try XCTUnwrap(saved.activeOverride).restoreAnchorDate
+                    XCTAssertEqual(first, Calendar.current.date(byAdding: .day, value: 1, to: anchor))
+                }
+            }
+
+            let reopened = await openChallenge(o.id)
+            await reopened.completeDisarmChallenge(for: o.id)
+            XCTAssertTrue(persistence.loadPendingDisarmAlarmIDs().isEmpty)
+            XCTAssertNil(manager.requests[slot])
+            if ids.isEmpty {
+                assertWeekly(saved, "finished")
+                assertRegistration(o, schedule: .runtimeSchedule(for: saved), settings: store.defaultSharedSettings)
+            } else {
+                try assertRebuiltDailyBridges(reopened, replacing: ids, dates: dates)
+            }
+        }
+    }
+
+    func testStoredChallengeProtectsRegistrationBetweenPendingAndLifecycleWrites() async throws {
+        let o = try await prepare(.kept)
+        var stored = o.alarm
+        stored.lifecycleState = .awaitingDisarmChallenge
+        persistence.saveUserAlarms([stored])
+        try manager.cancel(id: o.id)
+        try await changeSettings(o)
+        XCTAssertNil(manager.requests[o.id])
+    }
+
+    func testPresentedChallengeSurvivesOlderStoredState() async throws {
+        tasks = true
+        let o = try await prepare(.kept)
+        try await ring(o, observed: false)
+        try await performStopIntent(o.id)
+        let store = await openChallenge(o.id)
+        persistence.savePendingDisarmAlarmIDs([])
+        persistence.saveUserAlarms([o.alarm])
+        let before = manager.calls
+        try await store.updateAlarm(o.alarm, with: AlarmDraft(alarm: o.alarm))
+        XCTAssertEqual(manager.calls, before)
+        XCTAssertEqual(store.disarmPresentation?.id, o.id)
+    }
+}

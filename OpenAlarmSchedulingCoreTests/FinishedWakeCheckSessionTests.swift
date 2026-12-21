@@ -17,10 +17,15 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         return o
     }
 
-    private func stopBackup(_ o: Occurrence) async throws {
+    private enum Expiry: CaseIterable { case fixed, configured }
+
+    private func stopBackup(_ o: Occurrence, expiry: Expiry = .fixed) async throws {
         var sessions = persistence.loadWakeCheckSessions()
-        sessions[o.id]?.checkAt = .now.addingTimeInterval(-90)
-        sessions[o.id]?.deadlineAt = .now.addingTimeInterval(-1)
+        var session = try XCTUnwrap(sessions[o.id])
+        let timeout = session.deadlineAt.timeIntervalSince(session.checkAt)
+        session.deadlineAt = Date.now.addingTimeInterval(-1)
+        session.checkAt = expiry == .fixed ? .now.addingTimeInterval(-90) : session.deadlineAt.addingTimeInterval(-timeout)
+        sessions[o.id] = session
         persistence.saveWakeCheckSessions(sessions)
         try await ring(o, observed: false)
         try await stopForTasks(o)
@@ -58,9 +63,9 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
         return o
     }
 
-    private func afterPlainToggle(_ kind: AlarmKind) async throws -> AlarmStore {
+    private func afterPlainToggle(_ kind: AlarmKind, expiry: Expiry) async throws -> AlarmStore {
         let o = try await checkWithDefaultsOff(kind)
-        try await stopBackup(o)
+        try await stopBackup(o, expiry: expiry)
         await o.store.completeDisarmChallenge(for: o.id)
         func verify(_ store: AlarmStore, _ step: String) {
             if kind == .repeating {
@@ -97,28 +102,30 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
     }
 
     private func checkLaterChanges(_ kind: AlarmKind, changeDays: Bool = false) async throws {
-        let store = try await afterPlainToggle(kind)
-        XCTAssertEqual(store.regularAlarmPresentations.first?.isInteractive, true, "Row locked after deadline")
-        // Continue through the public API even if the kept row blocks the UI.
-        let first = try await editTime(store, hours: 2)
-        checkPrimary(first, "First edit")
-        await store.handleAppOpened()
-        checkPrimary(first, "Reopen after first edit")
-        XCTAssertEqual(store.runtimePhases[first.id], .scheduled(alarmKitIDs: [first.id]), "Reopen blocked edits")
-        let second = try await editTime(store, hours: 3, days: changeDays ? [.monday] : nil)
-        checkPrimary(second, "Second edit")
-        try await store.setAlarmEnabled(second, enabled: false, skipNext: kind == .repeating ? false : nil)
-        let off = try XCTUnwrap(store.alarms.first)
-        XCTAssertFalse(off.isEnabled)
-        XCTAssertTrue(manager.requests.isEmpty, "Off still registered")
-        try await store.setAlarmEnabled(off, enabled: true)
-        checkPrimary(second, "Re-enable")
-        await volumeStep(store)
-        checkPrimary(second, "Defaults change")
-        XCTAssertNil(persistence.loadWakeCheckSessions()[second.id]?.cycle, "Defaults retained finished cycle")
-        store.deleteAlarm(try XCTUnwrap(store.alarms.first))
-        XCTAssertNil(persistence.loadWakeCheckSessions()[second.id])
-        XCTAssertTrue(manager.requests.isEmpty)
+        for expiry in Expiry.allCases {
+            let store = try await afterPlainToggle(kind, expiry: expiry)
+            XCTAssertEqual(store.regularAlarmPresentations.first?.isInteractive, true, "Row locked after deadline")
+            // Continue through the public API even if the kept row blocks the UI.
+            let first = try await editTime(store, hours: 2)
+            checkPrimary(first, "First edit")
+            await store.handleAppOpened()
+            checkPrimary(first, "Reopen after first edit")
+            XCTAssertEqual(store.runtimePhases[first.id], .scheduled(alarmKitIDs: [first.id]), "Reopen blocked edits")
+            let second = try await editTime(store, hours: 3, days: changeDays ? [.monday] : nil)
+            checkPrimary(second, "Second edit")
+            try await store.setAlarmEnabled(second, enabled: false, skipNext: kind == .repeating ? false : nil)
+            let off = try XCTUnwrap(store.alarms.first)
+            XCTAssertFalse(off.isEnabled)
+            XCTAssertTrue(manager.requests.isEmpty, "Off still registered")
+            try await store.setAlarmEnabled(off, enabled: true)
+            checkPrimary(second, "Re-enable")
+            await volumeStep(store)
+            checkPrimary(second, "Defaults change")
+            XCTAssertNil(persistence.loadWakeCheckSessions()[second.id]?.cycle, "Defaults retained finished cycle")
+            store.deleteAlarm(try XCTUnwrap(store.alarms.first))
+            XCTAssertNil(persistence.loadWakeCheckSessions()[second.id])
+            XCTAssertTrue(manager.requests.isEmpty)
+        }
     }
 
     func testPlainRepeating() async throws { try await checkLaterChanges(.repeating) }
@@ -126,21 +133,23 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
     func testPlainKept() async throws { try await checkLaterChanges(.kept) }
 
     func testPlainOffBeforeRefresh() async throws {
-        let store = try await afterPlainToggle(.repeating)
-        let edited = try await editTime(store, hours: 2)
-        checkPrimary(edited, "First edit")
-        try await store.setAlarmEnabled(edited, enabled: false, skipNext: false)
-        XCTAssertTrue(manager.requests.isEmpty)
-        await store.handleAppOpened()
-        try await store.setAlarmEnabled(XCTUnwrap(store.alarms.first), enabled: true)
-        XCTAssertTrue(store.alarms.first?.isEnabled == true)
-        checkPrimary(edited, "Re-enable after reopen")
-        await volumeStep(store)
-        checkPrimary(edited, "Defaults after re-enable")
-        await store.disableWakeUpCheckFeatureGlobally()
-        await store.settingsRescheduleTask?.value
-        XCTAssertNil(persistence.loadWakeCheckSessions()[edited.id])
-        checkPrimary(edited, "Global disable")
+        for expiry in Expiry.allCases {
+            let store = try await afterPlainToggle(.repeating, expiry: expiry)
+            let edited = try await editTime(store, hours: 2)
+            checkPrimary(edited, "First edit")
+            try await store.setAlarmEnabled(edited, enabled: false, skipNext: false)
+            XCTAssertTrue(manager.requests.isEmpty)
+            await store.handleAppOpened()
+            try await store.setAlarmEnabled(XCTUnwrap(store.alarms.first), enabled: true)
+            XCTAssertTrue(store.alarms.first?.isEnabled == true)
+            checkPrimary(edited, "Re-enable after reopen")
+            await volumeStep(store)
+            checkPrimary(edited, "Defaults after re-enable")
+            await store.disableWakeUpCheckFeatureGlobally()
+            await store.settingsRescheduleTask?.value
+            XCTAssertNil(persistence.loadWakeCheckSessions()[edited.id])
+            checkPrimary(edited, "Global disable")
+        }
     }
 
     func testDisposableIsDeletedAtCompletion() async throws {
