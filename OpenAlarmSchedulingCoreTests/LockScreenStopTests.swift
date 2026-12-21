@@ -447,3 +447,68 @@ extension StopWithoutAppTests {
         }
     }
 }
+
+extension StopWithoutAppTests {
+    func testReviewLateBackupAfterSnooze() async throws {
+        check = true
+        let o = try await stopEdited(.kept, snoozed: true, offset: 120)
+        let store = await openChallenge(o.id)
+        manager.beforeWrite = { [unowned self] id in
+            manager.beforeWrite = nil
+            XCTAssertNotEqual(o.id, id)
+            try passArmedDate()
+            visible = false
+            try await ring(o, observed: false)
+            try await snooze(o, observed: false)
+        }
+        await store.completeDisarmChallenge(for: o.id)
+        XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
+        XCTAssertEqual(Set(manager.requests.keys), [o.id])
+    }
+
+    func testReviewLateGraceAfterSnooze() async throws {
+        check = true
+        let o = try await stopEdited(.kept, snoozed: true, offset: 120)
+        let store = await openChallenge(o.id)
+        await store.completeDisarmChallenge(for: o.id)
+        var sessions = persistence.loadWakeCheckSessions()
+        sessions[o.id]?.checkAt = .now.addingTimeInterval(-15)
+        sessions[o.id]?.deadlineAt = .now.addingTimeInterval(10)
+        persistence.saveWakeCheckSessions(sessions)
+        persistence.savePendingWakeUpCheckShowConfirmUIIDs([o.id])
+        await store.handleAppOpened()
+        manager.beforeWrite = { [unowned self] id in
+            manager.beforeWrite = nil
+            XCTAssertNotEqual(o.id, id)
+            try passArmedDate()
+            visible = false
+            try await ring(o, observed: false)
+            try await snooze(o, observed: false)
+        }
+        let d = await store.applyWakeUpCheckGracePeriodIfNeeded(for: o.id)
+        XCTAssertNotNil(d)
+        XCTAssertNil(persistence.loadWakeCheckSessions()[o.id])
+        XCTAssertEqual(Set(manager.requests.keys), [o.id])
+    }
+
+    func testReviewConfirmationAfterSnooze() async throws {
+        check = true
+        let o = try await stopEdited(.kept, snoozed: true, offset: 360)
+        let store = await openChallenge(o.id)
+        await store.completeDisarmChallenge(for: o.id)
+        var sessions = persistence.loadWakeCheckSessions()
+        sessions[o.id]?.checkAt = .now.addingTimeInterval(-15)
+        sessions[o.id]?.deadlineAt = .now.addingTimeInterval(120)
+        persistence.saveWakeCheckSessions(sessions)
+        await store.handleAppOpened()
+        XCTAssertNotNil(store.wakeUpCheckConfirmationPresentation)
+        try passArmedDate()
+        try await ring(o, observed: false)
+        try await snooze(o, observed: false)
+        await store.handleAppOpened()
+        XCTAssertNil(store.wakeCheckSessions[o.id])
+        XCTAssertNil(store.wakeUpCheckConfirmationPresentation)
+        await store.confirmWakeUpCheck(for: o.id)
+        XCTAssertNil(store.wakeUpCheckConfirmationPresentation)
+    }
+}

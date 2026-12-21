@@ -60,7 +60,13 @@ final class AlarmStore: ObservableObject {
 
     @Published var disarmPresentation: DisarmPresentation?
     @Published var wakeUpCheckConfirmationPresentation: WakeUpCheckConfirmationPresentation?
-    private(set) var wakeCheckSessions: [UUID: WakeCheckSession] = [:]
+    private(set) var wakeCheckSessions: [UUID: WakeCheckSession] = [:] {
+        didSet {
+            if let id = wakeUpCheckConfirmationPresentation?.id, wakeCheckSessions[id] == nil {
+                wakeUpCheckConfirmationPresentation = nil
+            }
+        }
+    }
 
     /// In-memory scheduling phases, rebuilt on launch from AlarmKit state.
     private(set) var runtimePhases: [UUID: AlarmSchedulingPhase] = [:]
@@ -1161,7 +1167,8 @@ final class AlarmStore: ObservableObject {
                     try? await scheduleParent(
                         id: session.backupID, configuration: config, reason: "wake-check-grace", at: newDeadline.ISO8601Format()
                     )
-                    if let backup = session.separateBackupID, wakeCheckSessions[alarmID]?.backupID != backup {
+                    if let backup = session.separateBackupID,
+                       persistence.loadWakeCheckSessions()[alarmID]?.separateBackupID != backup {
                         cancelRegistration(id: backup, reason: "late-grace")
                     }
                 }
@@ -1462,11 +1469,11 @@ final class AlarmStore: ObservableObject {
             id: backupID, configuration: config, reason: "wake-check-backup", at: deadlineAt.ISO8601Format()
         )
         compensateWakeCheckStartupIfAlarmWasDeleted(alarmID: alarmID, notificationID: notificationID)
-        if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
-            if backupID != alarmID {
-                cancelRegistration(id: backupID, reason: "late-backup")
-                return
+        if let backup = session.separateBackupID {
+            if persistence.loadWakeCheckSessions()[alarmID]?.separateBackupID != backup {
+                cancelRegistration(id: backup, reason: "late-backup")
             }
+        } else if !isCurrentWakeCheckSession(alarmID: alarmID, cycle: newCycle) {
             await reconcileLateWrite(alarmID: alarmID, reason: "late-backup", writeFailed: written == nil)
         }
     }
