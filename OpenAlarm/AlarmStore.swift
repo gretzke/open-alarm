@@ -699,6 +699,9 @@ final class AlarmStore: ObservableObject {
         let running = widgetSkip == nil && isRunning(alarm) { retained.append($0) }
         var start = now()
         if let leaveOutToday {
+            // A delayed Snooze still addresses the early bridge when Rule 2
+            // replaces the rest of the window.
+            retained = protectedBridges(for: alarm, retaining: retained)
             // The bridge search advances by one second. Keep the chosen occurrence even at the minute boundary.
             start = leaveOutToday.addingTimeInterval(-2)
         } else if alarm.isEnabled, let override = alarm.activeOverride, override.kind == .skipNext {
@@ -735,7 +738,7 @@ final class AlarmStore: ObservableObject {
         saveAlarms()
         backUpAlarmSettingsAfterLocalChange()
 
-        if !running {
+        if !running && retained.isEmpty {
             await process(event: .overrideActivated(bridgeAlarmIDs: Set(bridgeIDs)), for: alarm.id)
         }
         // Widget actions recheck ownership and retry after scheduling the bridges.
@@ -1048,7 +1051,7 @@ final class AlarmStore: ObservableObject {
     // continues. The parent can instead belong to a snooze or a check backup.
     private func removeLaterRings(at index: Int, state: AlarmRunningState, registrations: [ScheduledAlarm]?) {
         let alarm = alarms[index]
-        var kept = protectedBridges(for: alarm, state: state)
+        var kept = protectedBridges(for: alarm, retaining: state.retainedBridges)
         for entry in registrations ?? [] where alarm.activeOverride?.bridgeAlarmIDs.contains(entry.id) == true {
             if entry.state != .scheduled || alertReferenceStore.reference(alarmKitID: entry.id)?.isSnooze == true {
                 kept.append(entry.id)
@@ -1070,11 +1073,11 @@ final class AlarmStore: ObservableObject {
         if alarms[index] != alarm { saveAlarms() }
     }
 
-    private func protectedBridges(for alarm: UserAlarm, state: AlarmRunningState) -> [UUID] {
+    private func protectedBridges(for alarm: UserAlarm, retaining active: [UUID]) -> [UUID] {
         let now = environment.now()
         // The intent can start after AlarmKit has stopped reporting the alert.
         return (alarm.activeOverride?.bridgeAlarmIDs ?? []).filter { id in
-            state.retainedBridges.contains(id)
+            active.contains(id)
                 || alertReferenceStore.reference(alarmKitID: id)?.isRecentlyDue(at: now) == true
         }
     }
@@ -1659,7 +1662,7 @@ final class AlarmStore: ObservableObject {
               alarms[index].changedWhileRunning, alarms[index].activeOverride != nil else { return }
         let alarm = alarms[index]
         let state = runningState(alarm, registrations: try? alarmManager.alarms)
-        retainBridges(at: index, keeping: protectedBridges(for: alarm, state: state))
+        retainBridges(at: index, keeping: protectedBridges(for: alarm, retaining: state.retainedBridges))
     }
 
     func completeDisarmChallenge(for alarmID: UUID) async {
