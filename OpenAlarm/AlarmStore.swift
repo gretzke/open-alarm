@@ -561,7 +561,12 @@ final class AlarmStore: ObservableObject {
             }
         }
         if pendingOffStates != rows { pendingOffStates = rows }
-        if finish, registrations != nil {
+        if finish, let registrations {
+            for alarm in alarms where hasResumedBridge(alarm) {
+                guard let deadline = intentGraceEnd(for: alarm, now: environment.now()),
+                      registrations.contains(where: { $0.id == alarm.id && $0.schedule?.isRecurring == true }) else { continue }
+                deadlines[alarm.id] = deadline
+            }
             offCleanupDeadlines = deadlines
             scheduleOffCleanup()
         }
@@ -573,6 +578,29 @@ final class AlarmStore: ObservableObject {
             guard let ref = alertReferenceStore.reference(alarmKitID: id), ref.isRecentlyDue(at: now) else { return nil }
             return ref.expectedFireDate.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds)
         }.max()
+    }
+
+    private func hasResumedBridge(_ alarm: UserAlarm) -> Bool {
+        !alarm.isFullyDisabled && alarm.changedWhileRunning && alarm.activeOverride?.kind == .modifyNext
+            && alarm.nextTriggerOverrideDate == nil
+    }
+
+    private func retireResumedBridges(registrations: [ScheduledAlarm]) {
+        let now = environment.now()
+        for (id, deadline) in offCleanupDeadlines where deadline <= now {
+            guard let index = alarms.firstIndex(where: { $0.id == id }) else { continue }
+            let alarm = alarms[index]
+            // On already registered the weekly ring. Retire only the intent
+            // mapping, and only if a delayed Stop or Snooze did not claim it.
+            guard hasResumedBridge(alarm), let override = alarm.activeOverride,
+                  intentGraceEnd(for: alarm, now: now) == nil,
+                  !registrations.contains(where: { override.bridgeAlarmIDs.contains($0.id) }),
+                  registrations.contains(where: {
+                      $0.id == id && $0.state == .scheduled && $0.schedule == .runtimeSchedule(for: alarm)
+                  }), !isRunning(alarm, registrations: registrations) else { continue }
+            retireOverride(at: index)
+            runtimePhases[id] = .scheduled(alarmKitIDs: [id])
+        }
     }
 
     private func cancelOffCleanup(for id: UUID) {
@@ -588,7 +616,9 @@ final class AlarmStore: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             self.pendingOffCleanup = nil
             guard let stored = self.persistence.loadUserAlarmsIfReadable(),
-                  stored.contains(where: { self.offCleanupDeadlines[$0.id] != nil && $0.isFullyDisabled }) else { return }
+                  stored.contains(where: {
+                      self.offCleanupDeadlines[$0.id] != nil && ($0.isFullyDisabled || self.hasResumedBridge($0))
+                  }) else { return }
             // The sleep clock can reach the deadline before the wall clock.
             guard self.environment.now() >= deadline, let registrations = try? self.alarmManager.alarms else {
                 if !retry { self.scheduleOffCleanup(retry: true) }
@@ -596,6 +626,7 @@ final class AlarmStore: ObservableObject {
             }
             self.load(stored)
             self.wakeCheckSessions = self.persistence.loadWakeCheckSessions()
+            self.retireResumedBridges(registrations: registrations)
             self.refreshPendingOffStates(registrations: registrations, finish: true)
         }
     }
@@ -1039,6 +1070,11 @@ final class AlarmStore: ObservableObject {
                     alarmManager: alarmManager, defaults: defaults, resuming: true
                 )
                 load()
+                if let current = alarms.first(where: { $0.id == alarm.id }), hasResumedBridge(current),
+                   let deadline = intentGraceEnd(for: current, now: environment.now()) {
+                    offCleanupDeadlines[alarm.id] = deadline
+                    scheduleOffCleanup()
+                }
             }
             return
         }
