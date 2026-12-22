@@ -277,9 +277,17 @@ private struct AlarmControls: View {
         HStack(spacing: portrait ? 22 : 10) {
             if row.canSkip || undo {
                 Button(intent: AlarmWidgetActionIntent(row: row, target: undo ? .undoSkip : .skipNext)) {
-                    SkipLabel(undo: undo, ink: ink)
-                        .invalidatableContent()
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                    ZStack {
+                        Circle().fill(undo ? ink.active : ink.well)
+                        Image(systemName: undo ? "arrow.uturn.backward" : "forward.end.fill")
+                            .font(.system(size: undo ? 18 : 17, weight: .semibold))
+                            .foregroundStyle(undo ? ink.hand : ink.primary)
+                            .blendMode(undo && ink.accented ? .destinationOut : .normal)
+                    }
+                    .frame(width: 32, height: 32)
+                    .compositingGroup().widgetAccentable(undo)
+                    .invalidatableContent()
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel(Text(verbatim: occurrenceLabel))
             }
@@ -297,28 +305,6 @@ private struct AlarmControls: View {
         let occurrence = instant?.formatted(date: .complete, time: .shortened) ?? name
         let format = row.state == .skipped ? String(localized: "widget_undo") : String(localized: "widget_skip")
         return String(format: format, occurrence)
-    }
-}
-
-private struct SkipLabel: View {
-    let undo: Bool
-    let ink: WidgetInk
-    @Environment(\.redactionReasons) private var redactions
-
-    var body: some View {
-        ZStack {
-            Circle().fill(undo ? ink.active : ink.well)
-            if redactions.contains(.invalidated) {
-                ProgressView().controlSize(.small).tint(undo ? ink.hand : ink.primary)
-            } else {
-                Image(systemName: undo ? "arrow.uturn.backward" : "forward.end.fill")
-                    .font(.system(size: undo ? 18 : 17, weight: .semibold))
-                    .foregroundStyle(undo ? ink.hand : ink.primary)
-                    .blendMode(undo && ink.accented ? .destinationOut : .normal)
-            }
-        }
-        .frame(width: 32, height: 32)
-        .compositingGroup().widgetAccentable(undo)
     }
 }
 

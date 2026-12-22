@@ -80,7 +80,7 @@ final class WidgetSnapshotPublisher {
         if let running { return running }
         let task = Task {
             while dirty {
-                if actions > 0 { await withCheckedContinuation { actionsEnded = $0 } }
+                while actions > 0 { await withCheckedContinuation { actionsEnded = $0 } }
                 let count = actionCount
                 let forced = forceReload
                 dirty = false
