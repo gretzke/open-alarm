@@ -526,7 +526,18 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
         }
     }
 
+    private final class CountingDefaults: UserDefaults {
+        var writes = 0
+
+        override func set(_ value: Any?, forKey key: String) {
+            if key == "OPENALARM_USER_ALARMS_V1" { writes += 1 }
+            super.set(value, forKey: key)
+        }
+    }
+
     func testIdleCompletedAndSkippedAreUnchanged() async throws {
+        let counted = try XCTUnwrap(CountingDefaults(suiteName: suite))
+        defaults = counted
         for skipped in [false, true] {
             let o = try await prepare(.repeating)
             try await o.store.setAlarmEnabled(o.alarm, enabled: false, skipNext: skipped)
@@ -534,13 +545,210 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
             kept.isEnabled = false
             kept.lifecycleState = .completed
             persistence.saveUserAlarms(o.store.alarms + [kept])
-            let data = defaults.data(forKey: "OPENALARM_USER_ALARMS_V1")
+            counted.writes = 0
             let calls = manager.calls
             try await sendUpdate(manager)
             await launchStore().handleAppOpened()
-            XCTAssertEqual(defaults.data(forKey: "OPENALARM_USER_ALARMS_V1"), data)
+            XCTAssertEqual(counted.writes, 0)
             XCTAssertEqual(manager.calls, calls)
             XCTAssertEqual(manager.requests.count, skipped ? 5 : 0)
         }
+    }
+
+    func testReviewUnanswered() async throws {
+        let o = try await begin(.repeating, .ring)
+        try await turnOff(o, .ring)
+        manager.alerting.remove(o.id)
+        let due = try XCTUnwrap(references.reference(alarmKitID: o.id)?.expectedFireDate)
+        let end = due.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds)
+        guardTime = end.addingTimeInterval(-0.2)
+        await o.store.handleAppOpened()
+        XCTAssertNotNil(manager.requests[o.id])
+        let removed = expectation(description: "Grace expired without another update")
+        manager.onCancel = { if $0 == o.id { removed.fulfill() } }
+        guardTime = end
+        await fulfillment(of: [removed], timeout: 2)
+        XCTAssertNil(manager.requests[o.id])
+    }
+
+    func testReviewFailedStop() async throws {
+        let o = try await begin(.repeating, .ring)
+        try await turnOff(o, .ring)
+        manager.failOnce.insert(o.id)
+        try await performStopIntent(o.id)
+        await launchStore().handleAppOpened()
+        XCTAssertFalse(manager.requests.keys.contains(o.id), "weekly remains with open tasks")
+    }
+
+    func testReviewArmed() async throws {
+        let o = try await begin(.kept, .ring)
+        var draft = AlarmDraft(alarm: o.alarm)
+        draft.time = .now.addingTimeInterval(7200)
+        try await o.store.updateAlarm(o.alarm, with: draft)
+        try await stopForTasks(o)
+        manager.failCancelIDs.insert(o.id)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        XCTAssertTrue(try XCTUnwrap(persistence.loadUserAlarms().first).hasArmedEdit)
+        manager.failCancelIDs.removeAll()
+        await launchStore().handleAppOpened()
+        XCTAssertNil(persistence.loadUserAlarms().first?.armedEditDate)
+        XCTAssertNil(manager.requests[o.id])
+        XCTAssertNotNil(slot(o.id))
+    }
+
+    func testReviewSnoozeGap() async throws {
+        let o = try await begin(.repeating, .ring)
+        try await turnOff(o, .ring)
+        _ = try await snooze(o, duringGap: {
+            try await o.store.setAlarmEnabled(o.alarm, enabled: true)
+            XCTAssertFalse(self.manager.requests.keys.contains(o.id), "parent slot taken during snooze")
+        })
+    }
+
+    func testReviewBridgeOnAfterGap() async throws {
+        let o = try await begin(.modified, .ring)
+        try await turnOff(o, .ring)
+        manager.expireUnansweredOneShot(o.id)
+        await o.store.handleAppOpened()
+        try await o.store.setAlarmEnabled(o.alarm, enabled: true)
+        XCTAssertNotNil(manager.requests[o.alarm.id])
+        XCTAssertEqual(o.store.alarms.first?.activeOverride?.bridgeAlarmIDs, [o.id])
+        try await lockScreenSnooze(o)
+        XCTAssertNotNil(manager.requests[o.id])
+    }
+
+    func testReviewBridgeLateSnooze() async throws {
+        let o = try await begin(.repeating, .check)
+        try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
+        let bridge = Occurrence(kind: .modified, alarm: try XCTUnwrap(o.store.alarms.first), store: o.store)
+        try makeDue(bridge.id)
+        try await ring(bridge, observed: false)
+        try await turnOff(bridge, .ring)
+        manager.expireUnansweredOneShot(bridge.id)
+        await o.store.confirmWakeUpCheck(for: o.id)
+        try await lockScreenSnooze(bridge)
+        XCTAssertNotNil(manager.requests[bridge.id])
+    }
+
+    func testReviewEditedBridgeLateSnooze() async throws {
+        let o = try await begin(.repeating, .check)
+        try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
+        let bridge = Occurrence(kind: .modified, alarm: try XCTUnwrap(o.store.alarms.first), store: o.store)
+        try makeDue(bridge.id)
+        try await ring(bridge, observed: false)
+        try await edit(o.store, bridge.alarm)
+        manager.expireUnansweredOneShot(bridge.id)
+        await o.store.confirmWakeUpCheck(for: o.id)
+        try await lockScreenSnooze(bridge)
+        XCTAssertNotNil(manager.requests[bridge.id])
+    }
+
+    func testReviewConverted() async throws {
+        let o = try await begin(.repeating, .ring)
+        var draft = AlarmDraft(alarm: o.alarm)
+        draft.repeatDays = []
+        try await o.store.updateAlarm(o.alarm, with: draft)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        manager.afterSchedule = { [weak manager] _ in manager?.failNextRead = true }
+        try await performStopIntent(o.id)
+        XCTAssertFalse(manager.requests.keys.contains(o.id), "old weekly remains after converted Stop")
+    }
+
+    func testReviewWidgetResumesAfterGuard() async throws {
+        let o = try await prepare(.modified, age: 1800)
+        try await ring(o)
+        try await turnOff(o, .ring)
+        manager.expireUnansweredOneShot(o.id)
+        let reopened = launchStore()
+        let row = try XCTUnwrap(snapshot().rows.first)
+        XCTAssertTrue(row.allows(.on))
+        await reopened.performWidgetAction(id: o.alarm.id, target: .on, revision: row.revision)
+        XCTAssertEqual(persistence.loadUserAlarms().first?.isEnabled, true)
+        XCTAssertTrue(manager.requests.keys.contains(o.alarm.id), "no parent after widget on")
+    }
+
+    func testReviewOffBridgeFailedCancellationWhileSnoozed() async throws {
+        let o = try await begin(.modified, .snooze)
+        let bridge = try XCTUnwrap(o.alarm.activeOverride?.bridgeAlarmIDs.last)
+        manager.failCancelIDs.insert(bridge)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        manager.failCancelIDs.removeAll()
+        try await sendUpdate(manager)
+        XCTAssertNil(manager.requests[bridge])
+        XCTAssertNotNil(manager.requests[o.id])
+        XCTAssertEqual(persistence.loadUserAlarms().first?.activeOverride?.bridgeAlarmIDs, [o.id])
+    }
+
+    func testReviewEditedBridgeStopRestoresWeekly() async throws {
+        for snoozed in [false, true] {
+            let o = try await begin(.repeating, .check)
+            try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
+            let bridge = Occurrence(kind: .modified, alarm: try XCTUnwrap(o.store.alarms.first), store: o.store)
+            try makeDue(bridge.id)
+            try await ring(bridge, observed: false)
+            if snoozed { try await lockScreenSnooze(bridge) }
+            try await edit(o.store, bridge.alarm)
+            await o.store.confirmWakeUpCheck(for: o.id)
+            XCTAssertTrue(try XCTUnwrap(o.store.alarms.first).changedWhileRunning)
+            XCTAssertNotNil(manager.requests[bridge.id])
+            if snoozed { try await ring(bridge, observed: false) }
+            try await performStopIntent(bridge.id)
+            XCTAssertEqual(try manager.alarms.first { $0.id == o.id }?.schedule, .runtimeSchedule(for: o.alarm))
+            await o.store.handleAppOpened()
+            XCTAssertEqual(o.store.disarmPresentation?.id, o.id)
+            await o.store.completeDisarmChallenge(for: o.id)
+            XCTAssertNotNil(o.store.wakeCheckSessions[o.id])
+            await o.store.confirmWakeUpCheck(for: o.id)
+            let again = launchStore()
+            await again.handleAppOpened()
+            XCTAssertEqual(again.alarms.first?.isEnabled, true)
+            XCTAssertEqual(Set(manager.requests.keys), [o.id])
+            assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+        }
+    }
+
+    func testReviewWeeklyStartsWithFreshCount() async throws {
+        let o = try await begin(.modified, .ring)
+        for _ in 0..<3 {
+            try await lockScreenSnooze(o)
+            try await ring(o, observed: false)
+        }
+        await o.store.handleAppOpened()
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: true)
+        guard case .primary(let alarm, _, _, _, _) = manager.requests[o.alarm.id] else {
+            return XCTFail("Missing weekly registration")
+        }
+        XCTAssertEqual(alarm.snoozeCount, 0)
+        XCTAssertEqual(persistence.loadUserAlarms().first?.snoozeCount, 3)
+    }
+
+    func testReviewOnThenOffDuringWrite() async throws {
+        let o = try await begin(.modified, .ring)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        manager.holdID = o.alarm.id
+        let held = expectation(description: "Weekly write suspended")
+        manager.onHold = { held.fulfill() }
+        let on = Task { try await o.store.setAlarmEnabled(o.alarm, enabled: true) }
+        await fulfillment(of: [held], timeout: 3)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        manager.releaseSchedule()
+        try await on.value
+        XCTAssertNil(manager.requests[o.alarm.id])
+        XCTAssertNotNil(manager.requests[o.id])
+        XCTAssertEqual(persistence.loadUserAlarms().first?.isEnabled, false)
+        XCTAssertEqual(o.store.alarms.first?.isEnabled, false)
+    }
+
+    func testReviewFailedOffSaveRestoresModel() async throws {
+        let o = try await begin(.kept, .ring)
+        let original = o.store.alarms
+        let calls = manager.calls
+        // JSONEncoder rejects a non-finite timestamp.
+        guardTime = Date(timeIntervalSinceReferenceDate: .infinity)
+        try await o.store.setAlarmEnabled(o.alarm, enabled: false)
+        XCTAssertEqual(o.store.alarms, original)
+        XCTAssertEqual(persistence.loadUserAlarms(), original)
+        XCTAssertEqual(manager.calls, calls)
     }
 }
