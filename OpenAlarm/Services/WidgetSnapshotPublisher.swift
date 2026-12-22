@@ -23,7 +23,7 @@ final class WidgetSnapshotPublisher {
     private var dirty = false
     private var forceReload = false
     private var actions = 0
-    private var actionCount = 0
+    private var actionsStarted = 0
     private var actionsEnded: CheckedContinuation<Void, Never>?
 
     init(
@@ -63,7 +63,7 @@ final class WidgetSnapshotPublisher {
     /// requested in between wait, so the widget only gets the final state.
     func refresh(after action: () async -> Void) async {
         actions += 1
-        actionCount += 1
+        actionsStarted += 1
         await action()
         actions -= 1
         if actions == 0 {
@@ -81,7 +81,7 @@ final class WidgetSnapshotPublisher {
         let task = Task {
             while dirty {
                 while actions > 0 { await withCheckedContinuation { actionsEnded = $0 } }
-                let count = actionCount
+                let count = actionsStarted
                 let forced = forceReload
                 dirty = false
                 forceReload = false
@@ -91,7 +91,7 @@ final class WidgetSnapshotPublisher {
                     let reference = previous ?? lastReadable
                     var next = try? await read()
                     // An action began during this read. Its own refresh reads again.
-                    guard await actionCount == count else {
+                    guard await actionsStarted == count else {
                         await refresh(force: forced)
                         return reference
                     }
