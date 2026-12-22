@@ -573,7 +573,9 @@ final class AlarmStore: ObservableObject {
     }
 
     private func intentGraceEnd(for alarm: UserAlarm, now: Date) -> Date? {
-        let ids = [alarm.id] + (alarm.activeOverride?.bridgeAlarmIDs ?? [])
+        // A resumed parent can still carry the canceled check backup's date.
+        // Only bridge intents need the retained mapping.
+        let ids = (hasResumedBridge(alarm) ? [] : [alarm.id]) + (alarm.activeOverride?.bridgeAlarmIDs ?? [])
         return ids.compactMap { id -> Date? in
             guard let ref = alertReferenceStore.reference(alarmKitID: id), ref.isRecentlyDue(at: now) else { return nil }
             return ref.expectedFireDate.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds)
@@ -1064,21 +1066,25 @@ final class AlarmStore: ObservableObject {
 
         if resume {
             if alarm.isFullyDisabled, let entries, !entries.contains(where: { $0.id == alarm.id }) {
-                let pending = persistence.loadPendingDisarmAlarmIDs().first { resolveParentAlarm(for: $0)?.alarm.id == alarm.id }
-                await AlarmIntentLifecycle.restoreRegularRing(
-                    parentID: alarm.id, intentID: pending ?? alarm.id, persistence: persistence,
-                    alarmManager: alarmManager, defaults: defaults, resuming: true
-                )
-                load()
-                if let current = alarms.first(where: { $0.id == alarm.id }), hasResumedBridge(current),
-                   let deadline = intentGraceEnd(for: current, now: environment.now()) {
-                    offCleanupDeadlines[alarm.id] = deadline
-                    scheduleOffCleanup()
-                }
+                await resumeParent(for: alarm.id)
             }
             return
         }
         await process(event: enabled ? .enabled : .disabled, for: alarm.id, reason: enabled ? "enabled" : "disabled")
+    }
+
+    private func resumeParent(for id: UUID) async {
+        let pending = persistence.loadPendingDisarmAlarmIDs().first { resolveParentAlarm(for: $0)?.alarm.id == id }
+        await AlarmIntentLifecycle.restoreRegularRing(
+            parentID: id, intentID: pending ?? id, persistence: persistence,
+            alarmManager: alarmManager, defaults: defaults, resuming: true
+        )
+        load()
+        if let current = alarms.first(where: { $0.id == id }), hasResumedBridge(current),
+           let deadline = intentGraceEnd(for: current, now: environment.now()) {
+            offCleanupDeadlines[id] = deadline
+            scheduleOffCleanup()
+        }
     }
 
     private func deferOff(at index: Int, state: AlarmRunningState, registrations: [ScheduledAlarm]?) {
@@ -2664,7 +2670,16 @@ final class AlarmStore: ObservableObject {
         let now = environment.now()
         guard !override.bridgeAlarmIDs.contains(where: { id in
             alertReferenceStore.reference(alarmKitID: id)?.isRecentlyDue(at: now) == true
-        }) else { return }
+        }) else {
+            // An exhausted edit has no future bridges. Restore the weekly ring
+            // now, even if the app gets no further updates before tomorrow.
+            if alarm.isRepeating, hasResumedBridge(alarm), isExhausted(override),
+               let entries = try? alarmManager.alarms, !entries.contains(where: { $0.id == alarm.id }),
+               !isRunning(alarm, registrations: entries) {
+                await resumeParent(for: alarm.id)
+            }
+            return
+        }
         guard !alarm.isFullyDisabled, !isRunning(alarm) else { return }
         retireOverride(at: index)
         // Cancels remaining bridges and re-registers the canonical schedule.

@@ -652,24 +652,64 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
         XCTAssertNotNil(manager.requests[bridge.id])
     }
 
+    private func expiredEditedBridgeAfterAnchor() async throws -> Occurrence {
+        let o = try await begin(.repeating, .check)
+        try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
+        var alarm = try XCTUnwrap(o.store.alarms.first)
+        alarm.activeOverride?.restoreAnchorDate = .now.addingTimeInterval(-60)
+        persistence.saveUserAlarms([alarm])
+        let bridge = Occurrence(kind: .modified, alarm: alarm, store: launchStore())
+        try makeDue(bridge.id)
+        try await ring(bridge, observed: false)
+        try await edit(bridge.store, alarm)
+        manager.expireUnansweredOneShot(bridge.id)
+        return bridge
+    }
+
+    func testWeeklyRingResumesWithoutReopeningAfterConfirmation() async throws {
+        for snooze in [false, true] {
+            guardTime = nil
+            let bridge = try await expiredEditedBridgeAfterAnchor()
+            let parent = bridge.alarm.id
+            let due = try XCTUnwrap(references.reference(alarmKitID: bridge.id)?.expectedFireDate)
+            guardTime = due.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds - 0.2)
+            let start = manager.calls.count
+            await bridge.store.confirmWakeUpCheck(for: parent)
+            assertRegistration(bridge, schedule: .runtimeSchedule(for: bridge.alarm), settings: initialSettings, id: parent)
+            XCTAssertEqual(Set(manager.requests.keys), [parent])
+            XCTAssertEqual(persistence.loadUserAlarms().first?.activeOverride?.bridgeAlarmIDs, [bridge.id])
+
+            if snooze {
+                try await lockScreenSnooze(bridge)
+                XCTAssertEqual(Set(manager.requests.keys), [parent, bridge.id])
+                try await ring(bridge, observed: false)
+                manager.expireUnansweredOneShot(bridge.id)
+            }
+
+            let retired = expectation(description: "Grace ends without an open or AlarmKit update")
+            let observation = bridge.store.$alarms.filter { $0.first?.activeOverride == nil }.prefix(1).sink { _ in
+                retired.fulfill()
+            }
+            let lastDue = try XCTUnwrap(references.reference(alarmKitID: bridge.id)?.expectedFireDate)
+            guardTime = lastDue.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds + 1)
+            await fulfillment(of: [retired], timeout: 3)
+            observation.cancel()
+            XCTAssertNil(persistence.loadUserAlarms().first?.activeOverride)
+            XCTAssertEqual(Set(manager.requests.keys), [parent])
+            XCTAssertEqual(manager.calls.dropFirst(start).filter { $0 == .schedule(parent) }.count, 1)
+        }
+    }
+
     func testRecheckAfterAnchor() async throws {
         for snooze in [true, false] {
-            let o = try await begin(.repeating, .check)
-            try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
-            var alarm = try XCTUnwrap(o.store.alarms.first)
-            alarm.activeOverride?.restoreAnchorDate = .now.addingTimeInterval(-60)
-            persistence.saveUserAlarms([alarm])
-            let bridge = Occurrence(kind: .modified, alarm: alarm, store: launchStore())
-            try makeDue(bridge.id)
-            try await ring(bridge, observed: false)
-            try await edit(bridge.store, alarm)
-            manager.expireUnansweredOneShot(bridge.id)
+            let bridge = try await expiredEditedBridgeAfterAnchor()
+            let alarm = bridge.alarm
             await bridge.store.confirmWakeUpCheck(for: alarm.id)
             XCTAssertEqual(persistence.loadUserAlarms().first?.activeOverride?.bridgeAlarmIDs, [bridge.id])
 
             if snooze {
                 try await lockScreenSnooze(bridge)
-                XCTAssertEqual(Set(manager.requests.keys), [bridge.id])
+                XCTAssertEqual(Set(manager.requests.keys), [alarm.id, bridge.id])
                 try await ring(bridge)
                 manager.expireUnansweredOneShot(bridge.id)
             }
@@ -683,7 +723,7 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
             await bridge.store.handleAppOpened()
             XCTAssertNil(persistence.loadUserAlarms().first?.activeOverride)
             XCTAssertEqual(Set(manager.requests.keys), [alarm.id])
-            assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+            assertRegistration(bridge, schedule: .runtimeSchedule(for: alarm), settings: initialSettings, id: alarm.id)
         }
     }
 
