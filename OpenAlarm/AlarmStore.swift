@@ -854,7 +854,7 @@ final class AlarmStore: ObservableObject {
 
         let enabled = target == .on || target == .undoSkip
         await setAlarmEnabled(at: index, enabled: enabled, skipNext: target == .skipNext,
-                              fromWidget: true, widgetSkip: target == .skipNext ? occurrence : nil, now: now)
+                              widgetRegistrations: before, widgetSkip: target == .skipNext ? occurrence : nil, now: now)
 
         // A plain cancellation can fail once. Retry only an unchanged,
         // obsolete registration after checking the new state and ring window.
@@ -914,10 +914,11 @@ final class AlarmStore: ObservableObject {
     }
 
     private func setAlarmEnabled(
-        at index: Int, enabled: Bool, skipNext: Bool, fromWidget: Bool = false,
+        at index: Int, enabled: Bool, skipNext: Bool, widgetRegistrations: [ScheduledAlarm]? = nil,
         widgetSkip: Date? = nil, now: () -> Date = { .now }
     ) async {
         let alarm = alarms[index]
+        let fromWidget = widgetRegistrations != nil
         // Un-skip: toggling on while skip-next is active
         if enabled, alarms[index].isSkippingNext {
             await clearOverrideAndRestore(alarmIndex: index, fromWidget: fromWidget, now: now())
@@ -931,7 +932,7 @@ final class AlarmStore: ObservableObject {
             return
         }
 
-        let entries = fromWidget ? nil : (try? alarmManager.alarms) ?? (try? alarmManager.alarms)
+        let entries = widgetRegistrations ?? (try? alarmManager.alarms) ?? (try? alarmManager.alarms)
         let state = runningState(alarm, registrations: entries, includeAuxiliary: true)
         let settings = resolvedSettingsForAlarm(alarm)
         if !enabled, !fromWidget, alarm.type == .regular, state.defersOff(settings: settings, persistence: persistence) {
@@ -943,14 +944,17 @@ final class AlarmStore: ObservableObject {
         if enabled, !running, alarm.isFullyDisabled, let entries {
             finishOff(at: index, registrations: entries)
         }
+        // A recently due bridge may still receive Snooze. Resume the parent
+        // independently while the bridge ID must remain available to the intent.
+        let resume = running || (enabled && alarm.isFullyDisabled && alarms[index].activeOverride != nil)
         pendingOffStates[alarm.id] = nil
         alarms[index].isEnabled = enabled
         if !enabled {
             alarms[index].armedEditDate = nil
             alertReferenceStore.clear(alarmKitID: alarm.id)
         }
-        if !running || alarm.isRepeating { alarms[index].changedWhileRunning = running }
-        if !running { alarms[index].snoozeCount = 0 }
+        if !resume || alarm.isRepeating { alarms[index].changedWhileRunning = resume }
+        if !resume { alarms[index].snoozeCount = 0 }
         alarms[index].updatedAt = .now
 
         if !enabled, let override = alarms[index].activeOverride {
@@ -962,7 +966,7 @@ final class AlarmStore: ObservableObject {
             alarms[index].nextTriggerOverrideDate = nil
         }
 
-        if enabled, !running {
+        if enabled, !resume {
             alarms[index].lifecycleState = .scheduled
         }
         if enabled, await leaveOutTodayIfNeeded(at: index, now: now()) { return }
@@ -971,7 +975,7 @@ final class AlarmStore: ObservableObject {
         saveAlarms()
         backUpAlarmSettingsAfterLocalChange()
 
-        if running {
+        if resume {
             if alarm.isFullyDisabled, let entries, !entries.contains(where: { $0.id == alarm.id }) {
                 let pending = persistence.loadPendingDisarmAlarmIDs().first { resolveParentAlarm(for: $0)?.alarm.id == alarm.id }
                 await AlarmIntentLifecycle.restoreRegularRing(

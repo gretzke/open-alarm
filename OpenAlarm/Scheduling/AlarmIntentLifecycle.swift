@@ -419,13 +419,14 @@ extension AlarmIntentLifecycle {
         pendingSnooze: Bool = false
     ) -> RestoreDecision {
         guard let alarm, !pendingSnooze, pending.contains(intentID) || pending.contains(alarm.id),
-              !alarm.isNap, alarm.isRepeating || alarm.changedWhileRunning else { return .leave }
+              !alarm.isNap else { return .leave }
         if let session, session.deadlineAt > now { return .leave }
 
         let schedule = registrations?.first { $0.id == alarm.id }?.schedule
         if alarm.isFullyDisabled {
-            return schedule?.isRecurring == true || (alarm.isRepeating && registrations == nil) ? .cancelWeekly : .leave
+            return schedule?.isRecurring == true || registrations == nil ? .cancelWeekly : .leave
         }
+        guard alarm.isRepeating || alarm.changedWhileRunning else { return .leave }
         if case .fixed(let date) = schedule, date > now { return .leave }
         // A full edit or undo retains the firing bridge only for intent resolution.
         if alarm.changedWhileRunning {
@@ -477,8 +478,11 @@ extension AlarmIntentLifecycle {
                 if resuming {
                     guard !alarm.isFullyDisabled, alarm.changedWhileRunning, alarm.armedEditDate == nil,
                           let registrations, !registrations.contains(where: { $0.id == parentID }),
-                          session?.backupID != parentID else { return }
+                          session?.backupID != parentID,
+                          references.reference(alarmKitID: parentID)?.isPendingSnooze(at: now) != true else { return }
                     decision = .register
+                    // Only the next registration gets a fresh allowance.
+                    alarm.snoozeCount = 0
                     updated = alarm
                     return
                 }
