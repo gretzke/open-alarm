@@ -184,6 +184,7 @@ final class AlarmStore: ObservableObject {
     /// Pending delayed wake-check-UI presentation; replaced (not stacked) when
     /// processPendingWakeCheckConfirmations reschedules itself.
     private var pendingWakeCheckUITask: Task<Void, Never>?
+    private var pendingOffCleanup: Task<Void, Never>?
 
     // MARK: - Init
 
@@ -315,6 +316,7 @@ final class AlarmStore: ObservableObject {
 
     isolated deinit {
         alarmUpdatesTask?.cancel()
+        pendingOffCleanup?.cancel()
         pendingWakeCheckUITask?.cancel()
         if let observer = protectedDataAvailableObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -538,19 +540,51 @@ final class AlarmStore: ObservableObject {
 
     private func refreshPendingOffStates(registrations: [ScheduledAlarm]?, finish: Bool) {
         var rows: [UUID: WidgetSnapshot.Row.State] = [:]
+        var nextCleanup: Date?
         for index in alarms.indices where alarms[index].isFullyDisabled {
             let alarm = alarms[index]
             let state = runningState(alarm, registrations: registrations, includeAuxiliary: true)
             rows[alarm.id] = state.rowState(settings: resolvedSettingsForAlarm(alarm))
-            if finish, let registrations {
-                if state.reasons.isEmpty {
-                    finishOff(at: index, registrations: registrations)
-                } else if alarm.type == .regular {
-                    removeLaterRings(at: index, state: state, registrations: registrations)
-                }
+            guard finish, let registrations, alarm.type == .regular else { continue }
+            if state.reasons.isEmpty {
+                finishOff(at: index, registrations: registrations)
+            } else {
+                removeLaterRings(at: index, state: state, registrations: registrations)
+            }
+            // AlarmKit can report the weekly request as scheduled again well
+            // before the intent grace ends, with no further update that day.
+            if registrations.contains(where: {
+                $0.id == alarm.id && $0.state == .scheduled && $0.schedule?.isRecurring == true
+            }), let deadline = intentGraceEnd(for: alarm, now: environment.now()) {
+                nextCleanup = min(nextCleanup ?? deadline, deadline)
             }
         }
         if pendingOffStates != rows { pendingOffStates = rows }
+        if finish, registrations != nil { scheduleOffCleanup(at: nextCleanup) }
+    }
+
+    private func intentGraceEnd(for alarm: UserAlarm, now: Date) -> Date? {
+        let ids = [alarm.id] + (alarm.activeOverride?.bridgeAlarmIDs ?? [])
+        return ids.compactMap { id -> Date? in
+            guard let ref = alertReferenceStore.reference(alarmKitID: id), ref.isRecentlyDue(at: now) else { return nil }
+            return ref.expectedFireDate.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds)
+        }.max()
+    }
+
+    private func scheduleOffCleanup(at deadline: Date?) {
+        pendingOffCleanup?.cancel()
+        guard let deadline else { return }
+        let delay = deadline.timeIntervalSince(environment.now())
+        pendingOffCleanup = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, delay))) } catch { return }
+            guard !Task.isCancelled, let self, self.environment.now() >= deadline,
+                  let stored = self.persistence.loadUserAlarmsIfReadable(),
+                  let registrations = try? self.alarmManager.alarms else { return }
+            self.pendingOffCleanup = nil
+            self.load(stored)
+            self.wakeCheckSessions = self.persistence.loadWakeCheckSessions()
+            self.refreshPendingOffStates(registrations: registrations, finish: true)
+        }
     }
 
     private func updatePendingOffState(for alarm: UserAlarm) {
@@ -1063,7 +1097,7 @@ final class AlarmStore: ObservableObject {
         guard alarm.type == .regular, alarm.lifecycleState != .completed,
               !owned.isEmpty || alarm.activeOverride != nil || alarm.changedWhileRunning || alarm.armedEditDate != nil
                 || runtimePhases[alarm.id] != .idle,
-              !ids.contains(where: { alertReferenceStore.reference(alarmKitID: $0)?.isRecentlyDue(at: now) == true }),
+              intentGraceEnd(for: alarm, now: now) == nil,
               !nearWidgetRing(alarm, registrations: registrations, now: now) else { return }
         var remaining = Set<UUID>()
         for entry in owned {

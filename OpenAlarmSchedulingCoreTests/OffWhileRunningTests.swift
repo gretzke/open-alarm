@@ -560,15 +560,24 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
         try await turnOff(o, .ring)
         manager.alerting.remove(o.id)
         let due = try XCTUnwrap(references.reference(alarmKitID: o.id)?.expectedFireDate)
+        let resumed = UserAlarm(trigger: o.alarm.trigger, recurrence: o.alarm.recurrence)
+        persistence.saveUserAlarms(persistence.loadUserAlarms() + [resumed])
+        try await register(resumed, id: resumed.id, date: due, schedule: .runtimeSchedule(for: resumed), settings: initialSettings)
+        manager.alerting.insert(resumed.id)
+        try await o.store.setAlarmEnabled(resumed, enabled: false)
+        manager.alerting.remove(resumed.id)
+
         let end = due.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds)
         guardTime = end.addingTimeInterval(-0.2)
         await o.store.handleAppOpened()
         XCTAssertNotNil(manager.requests[o.id])
+        try await o.store.setAlarmEnabled(resumed, enabled: true)
         let removed = expectation(description: "Grace expired without another update")
         manager.onCancel = { if $0 == o.id { removed.fulfill() } }
         guardTime = end
         await fulfillment(of: [removed], timeout: 2)
         XCTAssertNil(manager.requests[o.id])
+        XCTAssertNotNil(manager.requests[resumed.id])
     }
 
     func testReviewFailedStop() async throws {
@@ -705,6 +714,20 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
             XCTAssertEqual(Set(manager.requests.keys), [o.id])
             assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
         }
+    }
+
+    func testReviewEditedBridgeSurvivesCompletionWithoutCheck() async throws {
+        let o = try await begin(.repeating, .tasks, check: false)
+        try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
+        let bridge = Occurrence(kind: .modified, alarm: try XCTUnwrap(o.store.alarms.first), store: o.store)
+        try makeDue(bridge.id)
+        try await ring(bridge, observed: false)
+        try await edit(o.store, bridge.alarm)
+        await o.store.completeDisarmChallenge(for: o.id)
+        XCTAssertTrue(try XCTUnwrap(o.store.alarms.first).changedWhileRunning)
+        XCTAssertTrue(manager.alerting.contains(bridge.id))
+        try await performStopIntent(bridge.id)
+        XCTAssertEqual(try manager.alarms.first { $0.id == o.id }?.schedule, .runtimeSchedule(for: o.alarm))
     }
 
     func testReviewWeeklyStartsWithFreshCount() async throws {
