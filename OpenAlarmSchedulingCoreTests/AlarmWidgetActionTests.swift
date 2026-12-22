@@ -750,8 +750,11 @@ extension AlarmWidgetActionTests {
 }
 
 extension AlarmWidgetActionTests {
+    /// No ring is close to the real clock, which would refuse the action.
+    private var distantHour: Int { (Calendar.current.component(.hour, from: .now) + 12) % 24 }
+
     func testRepeatedTapsFromOneSnapshotSkipOnce() async throws {
-        let alarm = makeAlarm(.repeating)
+        let alarm = makeAlarm(.repeating, hour: distantHour)
         let store = try await makeStore([alarm])
         let shown = try row(alarm.id)
         let start = manager.calls.count
@@ -789,7 +792,7 @@ extension AlarmWidgetActionTests {
     }
 
     func testOtherTargetsFromTheSameSnapshotAreRefusedAfterSkip() async throws {
-        let alarm = makeAlarm(.repeating)
+        let alarm = makeAlarm(.repeating, hour: distantHour)
         let store = try await makeStore([alarm])
         let shown = try row(alarm.id)
         await store.performWidgetAction(id: alarm.id, target: .skipNext, revision: shown.revision,
@@ -816,7 +819,7 @@ extension AlarmWidgetActionTests {
     }
 
     func testEachActionPublishesOnlyItsFinalSnapshot() async throws {
-        let alarm = makeAlarm(.repeating)
+        let alarm = makeAlarm(.repeating, hour: distantHour)
         let store = try await makeStore([alarm])
         let storage = WidgetSnapshotStore(defaults: defaults)
         let writes = AsyncStream<Row.State?>.makeStream()
