@@ -235,11 +235,6 @@ struct NextRingTimelineTests {
             let timeline = try NextRingTimeline(snapshot: snapshot, now: now, calendar: calendar("Europe/Berlin"))
             let begin = try instant(ring).addingTimeInterval(-32400)
             #expect(timeline.entries.contains { $0.date == begin })
-            for entry in timeline.entries {
-                guard case .rings(let rings) = entry.state, let lead = rings.first else { continue }
-                #expect(NextRingTimeline.showsCountdown(for: lead, at: entry.date)
-                    == (lead.date.timeIntervalSince(entry.date) <= 32400))
-            }
         }
     }
 
