@@ -424,7 +424,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         ).id
         XCTAssertTrue(resolved.canSnoozeAgain(currentCount: alarm.snoozeCount))
         AlarmIntentLifecycle.clearEarlierDisarmForSnooze(
-            id: id, alarm: &alarm, alarms: alarms, persistence: persistence, alarmManager: manager, defaults: defaults
+            alarm: &alarm, alarms: alarms, persistence: persistence, alarmManager: manager, defaults: defaults
         )
         alarm.snoozeCount += 1
         alarm.updatedAt = .now

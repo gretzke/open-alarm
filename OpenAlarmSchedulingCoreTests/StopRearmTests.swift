@@ -14,6 +14,12 @@ extension StopWithoutAppTests {
                 if index == ids.count - 1 { break }
                 try await ring(occurrence, observed: false)
                 try await performStopIntent(occurrence.id)
+                // Each stopped bridge belongs to a day before the final ring.
+                let ref = try XCTUnwrap(references.reference(alarmKitID: occurrence.id))
+                references.record(.init(
+                    expectedFireDate: .now.addingTimeInterval(-SchedulingConstants.dueBridgeGraceSeconds),
+                    ringtoneID: ref.ringtoneID, parentAlarmID: ref.parentAlarmID, isSnooze: ref.isSnooze
+                ), alarmKitID: occurrence.id)
             }
         }
         try await ringAfterSnoozes(occurrence, count: 1)

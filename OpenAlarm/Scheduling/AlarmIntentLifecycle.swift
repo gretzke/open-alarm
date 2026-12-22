@@ -44,8 +44,7 @@ enum AlarmIntentLifecycle {
                 return
             }
             clearEarlierDisarmForSnooze(
-                id: id, alarm: &alarm, alarms: alarms, persistence: persistence,
-                alarmManager: alarmManager, defaults: defaults, now: now
+                alarm: &alarm, alarms: alarms, persistence: persistence, alarmManager: alarmManager, defaults: defaults
             )
             let seconds = settings.snoozeDurationMinutes == 0 ? SchedulingConstants.debugSentinelSeconds
                 : TimeInterval(settings.snoozeDurationMinutes * 60)
@@ -239,9 +238,8 @@ enum AlarmIntentLifecycle {
     // Backstops have no snooze button. A granted snooze belongs to a later ring.
     @MainActor
     static func clearEarlierDisarmForSnooze(
-        id: UUID, alarm: inout AlarmDefinition, alarms: [AlarmDefinition], persistence: AlarmPersistence,
-        alarmManager: any AlarmManagerScheduling, defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults,
-        now: Date = .now
+        alarm: inout AlarmDefinition, alarms: [AlarmDefinition], persistence: AlarmPersistence,
+        alarmManager: any AlarmManagerScheduling, defaults: UserDefaults = OpenAlarmSharedDefaults.userDefaults
     ) {
         let references = AlertReferenceStore(defaults: defaults)
         let pending = persistence.loadPendingDisarmAlarmIDs()
@@ -253,12 +251,6 @@ enum AlarmIntentLifecycle {
         if alarm.lifecycleState == .awaitingDisarmChallenge { alarm.lifecycleState = .scheduled }
         if remaining != pending {
             persistence.savePendingDisarmAlarmIDs(remaining)
-            // Stop already claimed these earlier bridges. Their references must
-            // not delay weekly restoration when this snooze finishes.
-            for bridge in alarm.activeOverride?.bridgeAlarmIDs ?? [] where bridge != id && pending.contains(bridge) {
-                guard references.reference(alarmKitID: bridge)?.isRecentlyDue(at: now) == true else { continue }
-                references.clear(alarmKitID: bridge)
-            }
             if let slot = BackstopSlotStore.clear(forParent: alarm.id, defaults: defaults) {
                 try? alarmManager.stop(id: slot)
                 try? alarmManager.cancelAndRefreshWidget(id: slot)
