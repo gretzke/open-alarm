@@ -185,6 +185,7 @@ final class AlarmStore: ObservableObject {
     /// processPendingWakeCheckConfirmations reschedules itself.
     private var pendingWakeCheckUITask: Task<Void, Never>?
     private var pendingOffCleanup: Task<Void, Never>?
+    private var offCleanupDeadlines: [UUID: Date] = [:]
 
     // MARK: - Init
 
@@ -540,7 +541,7 @@ final class AlarmStore: ObservableObject {
 
     private func refreshPendingOffStates(registrations: [ScheduledAlarm]?, finish: Bool) {
         var rows: [UUID: WidgetSnapshot.Row.State] = [:]
-        var nextCleanup: Date?
+        var deadlines: [UUID: Date] = [:]
         for index in alarms.indices where alarms[index].isFullyDisabled {
             let alarm = alarms[index]
             let state = runningState(alarm, registrations: registrations, includeAuxiliary: true)
@@ -556,11 +557,14 @@ final class AlarmStore: ObservableObject {
             if registrations.contains(where: {
                 $0.id == alarm.id && $0.state == .scheduled && $0.schedule?.isRecurring == true
             }), let deadline = intentGraceEnd(for: alarm, now: environment.now()) {
-                nextCleanup = min(nextCleanup ?? deadline, deadline)
+                deadlines[alarm.id] = deadline
             }
         }
         if pendingOffStates != rows { pendingOffStates = rows }
-        if finish, registrations != nil { scheduleOffCleanup(at: nextCleanup) }
+        if finish, registrations != nil {
+            offCleanupDeadlines = deadlines
+            scheduleOffCleanup()
+        }
     }
 
     private func intentGraceEnd(for alarm: UserAlarm, now: Date) -> Date? {
@@ -571,16 +575,25 @@ final class AlarmStore: ObservableObject {
         }.max()
     }
 
-    private func scheduleOffCleanup(at deadline: Date?) {
+    private func cancelOffCleanup(for id: UUID) {
+        if offCleanupDeadlines.removeValue(forKey: id) != nil { scheduleOffCleanup() }
+    }
+
+    private func scheduleOffCleanup(retry: Bool = false) {
         pendingOffCleanup?.cancel()
-        guard let deadline else { return }
-        let delay = deadline.timeIntervalSince(environment.now())
+        guard let deadline = offCleanupDeadlines.values.min() else { return }
+        let delay = max(retry ? 0.5 : 0, deadline.timeIntervalSince(environment.now()))
         pendingOffCleanup = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(max(0, delay))) } catch { return }
-            guard !Task.isCancelled, let self, self.environment.now() >= deadline,
-                  let stored = self.persistence.loadUserAlarmsIfReadable(),
-                  let registrations = try? self.alarmManager.alarms else { return }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
             self.pendingOffCleanup = nil
+            guard let stored = self.persistence.loadUserAlarmsIfReadable(),
+                  stored.contains(where: { self.offCleanupDeadlines[$0.id] != nil && $0.isFullyDisabled }) else { return }
+            // The sleep clock can reach the deadline before the wall clock.
+            guard self.environment.now() >= deadline, let registrations = try? self.alarmManager.alarms else {
+                if !retry { self.scheduleOffCleanup(retry: true) }
+                return
+            }
             self.load(stored)
             self.wakeCheckSessions = self.persistence.loadWakeCheckSessions()
             self.refreshPendingOffStates(registrations: registrations, finish: true)
@@ -784,6 +797,7 @@ final class AlarmStore: ObservableObject {
     // MARK: - Delete Alarm
 
     func deleteAlarm(_ alarm: UserAlarm, reason: String = "user-delete") {
+        cancelOffCleanup(for: alarm.id)
         pendingOffStates[alarm.id] = nil
         let shouldStopNapActivity = alarm.isNap
 
@@ -988,6 +1002,7 @@ final class AlarmStore: ObservableObject {
         // A recently due bridge may still receive Snooze. Resume the parent
         // independently while the bridge ID must remain available to the intent.
         let resume = running || (enabled && alarm.isFullyDisabled && alarms[index].activeOverride != nil)
+        if enabled { cancelOffCleanup(for: alarm.id) }
         pendingOffStates[alarm.id] = nil
         alarms[index].isEnabled = enabled
         if !enabled {
