@@ -43,12 +43,15 @@ private extension NextRing {
     var time: String { date.formatted(date: .omitted, time: .shortened) }
 }
 
-/// Counts down by itself between timeline entries.
+/// Counts down by itself between timeline entries. A date range with
+/// components stays at its first value in a widget. The offset counts, and
+/// is negative until the ring.
 private struct RingCountdown: View {
     let ring: NextRing
 
     var text: Text {
-        Text("widget_countdown \(.dateRange(endingAt: ring.date), format: .components(style: .narrow, fields: [.hour, .minute]))")
+        Text(.durationOffset(to: ring.date),
+             format: .units(allowed: [.hours, .minutes], width: .narrow, fractionalPart: .hide(rounded: .towardZero)))
     }
 
     var body: some View { text.lineLimit(1) }
