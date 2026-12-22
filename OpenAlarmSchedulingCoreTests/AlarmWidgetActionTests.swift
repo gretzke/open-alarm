@@ -854,4 +854,30 @@ extension AlarmWidgetActionTests {
         for await state in writes.stream { states.append(state) }
         XCTAssertEqual(states, [.on, .skipped, .on, .off, .on])
     }
+
+    func testHangingActionDelaysRefreshesOnlyForTheLimit() async throws {
+        let storage = WidgetSnapshotStore(defaults: defaults)
+        let publisher = WidgetSnapshotPublisher(store: storage, read: { .init(publishedAt: .now, rings: []) },
+                                                reload: {}, actionWait: .milliseconds(200))
+        let started = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let action = Task {
+            await publisher.refresh {
+                started.continuation.yield()
+                for await _ in resume.stream { break }
+            }
+        }
+        for await _ in started.stream { break }
+        let published = expectation(description: "Published while the action hangs")
+        let refresh = Task {
+            await publisher.refresh().value
+            published.fulfill()
+        }
+        let result = await XCTWaiter.fulfillment(of: [published], timeout: 3)
+        XCTAssertEqual(result, .completed)
+        XCTAssertNotNil(storage.read())
+        resume.continuation.yield()
+        await action.value
+        await refresh.value
+    }
 }

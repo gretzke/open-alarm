@@ -17,6 +17,7 @@ final class WidgetSnapshotPublisher {
     private let store: WidgetSnapshotStore
     private let read: @Sendable () async throws -> WidgetSnapshot
     private let reload: @Sendable () -> Void
+    private let actionWait: Duration
     private var observations: Observations?
     private var running: Task<Void, Never>?
     private var lastReadable: WidgetSnapshot?
@@ -24,16 +25,19 @@ final class WidgetSnapshotPublisher {
     private var forceReload = false
     private var actions = 0
     private var actionsStarted = 0
+    private var actionDeadline = ContinuousClock.now
     private var actionsEnded: CheckedContinuation<Void, Never>?
 
     init(
         store: WidgetSnapshotStore,
         read: @escaping @Sendable () async throws -> WidgetSnapshot,
-        reload: @escaping @Sendable () -> Void
+        reload: @escaping @Sendable () -> Void,
+        actionWait: Duration = .seconds(10)
     ) {
         self.store = store
         self.read = read
         self.reload = reload
+        self.actionWait = actionWait
     }
 
     private final class Observations {
@@ -60,17 +64,32 @@ final class WidgetSnapshotPublisher {
     }
 
     /// An action saves the model before AlarmKit has all registrations. Refreshes
-    /// requested in between wait, so the widget only gets the final state.
+    /// requested in between wait, so the widget only gets the final state. An
+    /// action that hangs must not hold them for longer than the limit.
     func refresh(after action: () async -> Void) async {
+        if actions == 0 { actionDeadline = .now + actionWait }
         actions += 1
         actionsStarted += 1
         await action()
         actions -= 1
-        if actions == 0 {
-            actionsEnded?.resume()
-            actionsEnded = nil
-        }
+        if actions == 0 { endActionWait() }
         await refresh(force: true).value
+    }
+
+    private func waitForActions() async {
+        while actions > 0, ContinuousClock.now < actionDeadline {
+            let limit = Task {
+                try await Task.sleep(until: actionDeadline, clock: .continuous)
+                endActionWait()
+            }
+            await withCheckedContinuation { actionsEnded = $0 }
+            limit.cancel()
+        }
+    }
+
+    private func endActionWait() {
+        actionsEnded?.resume()
+        actionsEnded = nil
     }
 
     @discardableResult
@@ -80,7 +99,7 @@ final class WidgetSnapshotPublisher {
         if let running { return running }
         let task = Task {
             while dirty {
-                while actions > 0 { await withCheckedContinuation { actionsEnded = $0 } }
+                await waitForActions()
                 let count = actionsStarted
                 let forced = forceReload
                 dirty = false
