@@ -2624,11 +2624,6 @@ final class AlarmStore: ObservableObject {
             guard !alarm.isFullyDisabled, let override = alarm.activeOverride else { continue }
             guard now > override.restoreAnchorDate else { continue }
 
-            // Stop can arrive after AlarmKit has stopped reporting the fired bridge.
-            guard !override.bridgeAlarmIDs.contains(where: { id in
-                alertReferenceStore.reference(alarmKitID: id)?.isRecentlyDue(at: now) == true
-            }) else { continue }
-
             await restoreOverride(at: index, alarm: alarm, override: override)
         }
     }
@@ -2665,6 +2660,11 @@ final class AlarmStore: ObservableObject {
     }
 
     private func restoreOverride(at index: Int, alarm: UserAlarm, override: OverrideState) async {
+        // Stop or Snooze can arrive after AlarmKit stops reporting the fired bridge.
+        let now = environment.now()
+        guard !override.bridgeAlarmIDs.contains(where: { id in
+            alertReferenceStore.reference(alarmKitID: id)?.isRecentlyDue(at: now) == true
+        }) else { return }
         guard !alarm.isFullyDisabled, !isRunning(alarm) else { return }
         retireOverride(at: index)
         // Cancels remaining bridges and re-registers the canonical schedule.
