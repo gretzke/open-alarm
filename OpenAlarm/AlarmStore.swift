@@ -542,8 +542,12 @@ final class AlarmStore: ObservableObject {
             let alarm = alarms[index]
             let state = runningState(alarm, registrations: registrations, includeAuxiliary: true)
             rows[alarm.id] = state.rowState(settings: resolvedSettingsForAlarm(alarm))
-            if finish, state.reasons.isEmpty, let registrations {
-                finishOff(at: index, registrations: registrations)
+            if finish, let registrations {
+                if state.reasons.isEmpty {
+                    finishOff(at: index, registrations: registrations)
+                } else if alarm.type == .regular {
+                    removeLaterRings(at: index, state: state, registrations: registrations)
+                }
             }
         }
         if pendingOffStates != rows { pendingOffStates = rows }
@@ -992,24 +996,44 @@ final class AlarmStore: ObservableObject {
     private func deferOff(at index: Int, state: AlarmRunningState, registrations: [ScheduledAlarm]?) {
         let alarm = alarms[index]
         alarms[index].isEnabled = false
-        alarms[index].updatedAt = .now
+        alarms[index].updatedAt = environment.now()
         // A kept bridge is an intent mapping, never a skip or a future time change.
         alarms[index].activeOverride?.kind = .modifyNext
         alarms[index].nextTriggerOverrideDate = nil
         if !state.retainedBridges.isEmpty { alarms[index].changedWhileRunning = true }
-        let cancelEdit = alarm.hasArmedEdit
-        if cancelEdit { alarms[index].armedEditDate = nil }
-        guard saveAlarms() else { return }
+        guard saveAlarms() else {
+            alarms[index] = alarm
+            return
+        }
         pendingOffStates[alarm.id] = state.rowState(settings: resolvedSettingsForAlarm(alarm))
+        removeLaterRings(at: index, state: state, registrations: registrations)
+        backUpAlarmSettingsAfterLocalChange()
+    }
 
-        retainBridges(at: index, keeping: state.retainedBridges)
-        if cancelEdit {
-            _ = cancelAuxiliaryRegistration(id: alarm.id)
+    // Retry unconfirmed cancellations on open and updates even while the run
+    // continues. The parent can instead belong to a snooze or a check backup.
+    private func removeLaterRings(at index: Int, state: AlarmRunningState, registrations: [ScheduledAlarm]?) {
+        let alarm = alarms[index]
+        var kept = protectedBridges(for: alarm, state: state)
+        for entry in registrations ?? [] where alarm.activeOverride?.bridgeAlarmIDs.contains(entry.id) == true {
+            if entry.state != .scheduled || alertReferenceStore.reference(alarmKitID: entry.id)?.isSnooze == true {
+                kept.append(entry.id)
+            }
+        }
+        retainBridges(at: index, keeping: kept)
+        if alarm.hasArmedEdit, let registrations {
+            if let parent = registrations.first(where: { $0.id == alarm.id }) {
+                if parent.state == .scheduled, case .relative(_, _, let days) = parent.schedule, days.isEmpty,
+                   cancelAuxiliaryRegistration(id: alarm.id) {
+                    alarms[index].armedEditDate = nil
+                }
+            } else {
+                alarms[index].armedEditDate = nil
+            }
         } else {
             removeScheduledWeeklyParent(alarm, registrations: registrations, running: true)
         }
-        saveAlarms()
-        backUpAlarmSettingsAfterLocalChange()
+        if alarms[index] != alarm { saveAlarms() }
     }
 
     private func protectedBridges(for alarm: UserAlarm, state: AlarmRunningState) -> [UUID] {
@@ -1024,6 +1048,7 @@ final class AlarmStore: ObservableObject {
     private func retainBridges(at index: Int, keeping ids: [UUID]) {
         guard var override = alarms[index].activeOverride else { return }
         override.bridgeAlarmIDs.removeAll { !ids.contains($0) && cancelAuxiliaryRegistration(id: $0) }
+        guard override != alarms[index].activeOverride || alarms[index].nextTriggerOverrideDate != nil else { return }
         alarms[index].activeOverride = override.bridgeAlarmIDs.isEmpty ? nil : override
         alarms[index].nextTriggerOverrideDate = nil
     }
