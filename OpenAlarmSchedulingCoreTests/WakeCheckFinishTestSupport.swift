@@ -304,7 +304,8 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
     }
 
     func prepare(
-        _ kind: AlarmKind, age: TimeInterval = 60, napDefaults: Bool = false, overrideKind: OverrideKind = .modifyNext
+        _ kind: AlarmKind, age: TimeInterval = 60, napDefaults: Bool = false,
+        overrideKind: OverrideKind = .modifyNext, now: Date = .now
     ) async throws -> Occurrence {
         manager.resetRegistrations()
         defaults.removePersistentDomain(forName: suite)
@@ -313,7 +314,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
         if napDefaults { persistence.saveNapDefaultSharedSettings(settings) }
 
         let calendar = Calendar.autoupdatingCurrent
-        let due = try XCTUnwrap(calendar.dateInterval(of: .minute, for: Date.now.addingTimeInterval(-age))?.start)
+        let due = try XCTUnwrap(calendar.dateInterval(of: .minute, for: now.addingTimeInterval(-age))?.start)
         let repeating = kind == .repeating || kind == .modified
         let fixed = kind == .nap || kind == .tryOut
         var alarm = UserAlarm(
@@ -335,7 +336,7 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             let anchor: Date
             switch overrideKind {
             case .modifyNext:
-                canonical = due.addingTimeInterval(-60)
+                canonical = due.addingTimeInterval(due == calendar.startOfDay(for: due) ? 60 : -60)
                 alarm.trigger = .time(hour: calendar.component(.hour, from: canonical),
                                       minute: calendar.component(.minute, from: canonical))
                 alarm.nextTriggerOverrideDate = due

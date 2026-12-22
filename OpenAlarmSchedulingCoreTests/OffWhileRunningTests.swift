@@ -909,6 +909,24 @@ extension OffWhileRunningTests {
         }
     }
 
+    func testModifiedFixtureKeepsCanonicalTimeOnDueDay() async throws {
+        let calendar = Calendar.current
+        let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 22)))
+        for (hour, minute, age, offset) in [(0, 1, 60, 60), (0, 2, 120, 60), (0, 2, 60, -60), (9, 1, 60, -60)] {
+            let now = try XCTUnwrap(calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day))
+            let o = try await prepare(.modified, age: TimeInterval(age), now: now)
+            let due = try XCTUnwrap(o.alarm.nextTriggerOverrideDate)
+            XCTAssertEqual(due, now.addingTimeInterval(-TimeInterval(age)))
+            let next = try XCTUnwrap(o.alarm.activeOverride?.bridgeAlarmIDs.dropFirst().first)
+            let nextDate = try XCTUnwrap(references.reference(alarmKitID: next)?.expectedFireDate)
+            let canonical = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: nextDate))
+            XCTAssertTrue(calendar.isDate(canonical, inSameDayAs: due))
+            XCTAssertEqual(canonical.timeIntervalSince(due), TimeInterval(offset))
+            XCTAssertEqual(o.alarm.hour, calendar.component(.hour, from: canonical))
+            XCTAssertEqual(o.alarm.minute, calendar.component(.minute, from: canonical))
+        }
+    }
+
     func testRound2ModifiedFixtureAtHourBoundary() async throws {
         let calendar = Calendar.current
         let due = try XCTUnwrap(calendar.date(bySettingHour: 3, minute: 0, second: 30, of: .now))
