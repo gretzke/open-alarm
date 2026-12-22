@@ -652,6 +652,41 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
         XCTAssertNotNil(manager.requests[bridge.id])
     }
 
+    func testRecheckAfterAnchor() async throws {
+        for snooze in [true, false] {
+            let o = try await begin(.repeating, .check)
+            try await o.store.updateNextAlarmOccurrence(o.alarm, with: AlarmDraft(alarm: o.alarm))
+            var alarm = try XCTUnwrap(o.store.alarms.first)
+            alarm.activeOverride?.restoreAnchorDate = .now.addingTimeInterval(-60)
+            persistence.saveUserAlarms([alarm])
+            let bridge = Occurrence(kind: .modified, alarm: alarm, store: launchStore())
+            try makeDue(bridge.id)
+            try await ring(bridge, observed: false)
+            try await edit(bridge.store, alarm)
+            manager.expireUnansweredOneShot(bridge.id)
+            await bridge.store.confirmWakeUpCheck(for: alarm.id)
+            XCTAssertEqual(persistence.loadUserAlarms().first?.activeOverride?.bridgeAlarmIDs, [bridge.id])
+
+            if snooze {
+                try await lockScreenSnooze(bridge)
+                XCTAssertEqual(Set(manager.requests.keys), [bridge.id])
+                try await ring(bridge)
+                manager.expireUnansweredOneShot(bridge.id)
+            }
+
+            // Let the last unanswered ring age past the intent grace.
+            let ref = try XCTUnwrap(references.reference(alarmKitID: bridge.id))
+            references.record(.init(
+                expectedFireDate: .now.addingTimeInterval(-SchedulingConstants.dueBridgeGraceSeconds),
+                ringtoneID: ref.ringtoneID, parentAlarmID: alarm.id, isSnooze: ref.isSnooze
+            ), alarmKitID: bridge.id)
+            await bridge.store.handleAppOpened()
+            XCTAssertNil(persistence.loadUserAlarms().first?.activeOverride)
+            XCTAssertEqual(Set(manager.requests.keys), [alarm.id])
+            assertRegistration(o, schedule: .runtimeSchedule(for: o.alarm), settings: initialSettings)
+        }
+    }
+
     func testReviewConverted() async throws {
         let o = try await begin(.repeating, .ring)
         var draft = AlarmDraft(alarm: o.alarm)
