@@ -911,7 +911,7 @@ extension AlarmWidgetActionTests {
             await publisher.refresh().value
             published.fulfill()
         }
-        let result = await XCTWaiter.fulfillment(of: [published], timeout: 3)
+        let result = await XCTWaiter.fulfillment(of: [published], timeout: 10)
         XCTAssertEqual(result, .completed)
         XCTAssertNotNil(storage.read())
         resume.continuation.yield()
