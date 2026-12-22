@@ -335,8 +335,9 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             let anchor: Date
             switch overrideKind {
             case .modifyNext:
-                canonical = due.addingTimeInterval(alarm.minute == 0 ? 60 : -60)
-                alarm.trigger = .time(hour: alarm.hour, minute: calendar.component(.minute, from: canonical))
+                canonical = due.addingTimeInterval(-60)
+                alarm.trigger = .time(hour: calendar.component(.hour, from: canonical),
+                                      minute: calendar.component(.minute, from: canonical))
                 alarm.nextTriggerOverrideDate = due
                 anchor = max(due, canonical)
             case .skipNext:
