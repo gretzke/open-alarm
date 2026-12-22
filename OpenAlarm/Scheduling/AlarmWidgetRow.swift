@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 enum AlarmWidgetTarget: String, CaseIterable, Sendable {
     case on, off, skipNext, undoSkip
@@ -9,11 +10,36 @@ enum AlarmWidgetTarget: String, CaseIterable, Sendable {
 enum AlarmWidgetAction {
     static var handler: ((UUID, AlarmWidgetTarget, String, Date?) async -> Void)?
 
+    private nonisolated static let signposter = OSSignposter(subsystem: "com.gretzke.openalarm", category: "WidgetAction")
+
     static func perform(id: String, target: String, revision: String, occurrence: Date? = nil) async {
-        if let id = UUID(uuidString: id), let target = AlarmWidgetTarget(rawValue: target) {
-            await handler?(id, target, revision, occurrence)
+        // On a cold launch the process age is the launch latency.
+        signposter.emitEvent("Process age", "\(processAge, format: .fixed(precision: 3), privacy: .public) s")
+        let action = signposter.beginInterval("Perform")
+        defer { signposter.endInterval("Perform", action) }
+        func handle() async {
+            let interval = signposter.beginInterval("Handler")
+            defer { signposter.endInterval("Handler", interval) }
+            if let id = UUID(uuidString: id), let target = AlarmWidgetTarget(rawValue: target) {
+                await handler?(id, target, revision, occurrence)
+            }
         }
-        await WidgetSnapshotPublisher.installed?.refresh(force: true).value
+        guard let publisher = WidgetSnapshotPublisher.installed else { return await handle() }
+        var refresh: OSSignpostIntervalState?
+        await publisher.refresh {
+            await handle()
+            refresh = signposter.beginInterval("Refresh")
+        }
+        if let refresh { signposter.endInterval("Refresh", refresh) }
+    }
+
+    private static var processAge: TimeInterval {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0 else { return -1 }
+        let start = info.kp_proc.p_starttime
+        return Date.now.timeIntervalSince1970 - Double(start.tv_sec) - Double(start.tv_usec) / 1_000_000
     }
 }
 

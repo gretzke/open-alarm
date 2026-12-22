@@ -43,6 +43,17 @@ private extension NextRing {
     var time: String { date.formatted(date: .omitted, time: .shortened) }
 }
 
+/// Counts down by itself between timeline entries.
+private struct RingCountdown: View {
+    let ring: NextRing
+
+    var text: Text {
+        Text("widget_countdown \(.dateRange(endingAt: ring.date), format: .components(style: .narrow, fields: [.hour, .minute]))")
+    }
+
+    var body: some View { text.lineLimit(1) }
+}
+
 struct NextAlarmView: View {
     let entry: NextRingTimeline.Entry
     @Environment(\.widgetFamily) private var family
@@ -149,11 +160,15 @@ private struct LockRing: View {
 
     var body: some View {
         let circle = family == .accessoryCircular
+        let counting = NextRingTimeline.showsCountdown(for: ring, at: reference)
         if family == .accessoryInline {
             Label {
-                let day = ring.day(from: reference, compact: true)
                 let time = ring.isFixed ? Text(ring.date, style: .time) : Text(verbatim: ring.time)
-                Text("\(day) \(time)")
+                if counting {
+                    Text("\(time) · \(RingCountdown(ring: ring).text)")
+                } else {
+                    Text("\(ring.day(from: reference, compact: true)) \(time)")
+                }
             } icon: { Image(systemName: ring.symbol) }
         } else if circle {
             GeometryReader { proxy in
@@ -167,7 +182,13 @@ private struct LockRing: View {
                         .offset(y: -19 * scale)
                     RingTime(ring: ring, size: 21 * scale, circle: true)
                         .frame(width: 62 * scale, height: 24 * scale)
-                    Text(verbatim: ring.day(from: reference, compact: true))
+                    Group {
+                        if counting {
+                            RingCountdown(ring: ring)
+                        } else {
+                            Text(verbatim: ring.day(from: reference, compact: true))
+                        }
+                    }
                         .font(.system(size: 11 * scale, weight: .semibold, design: .rounded))
                         .minimumScaleFactor(0.8).lineLimit(1)
                         .frame(width: 51 * scale)
@@ -177,7 +198,7 @@ private struct LockRing: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 3) {
-                RingDay(ring: ring, reference: reference, size: 15, symbol: 18)
+                RingDay(ring: ring, reference: reference, size: 15, symbol: 18, counting: counting)
                 RingTime(ring: ring, size: 40).frame(height: 45)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -191,13 +212,20 @@ private struct RingDay: View {
     let size: CGFloat
     let symbol: CGFloat?
     var gap: CGFloat = 5
+    var counting = false
 
     var body: some View {
         HStack(spacing: gap) {
             if let symbol { Image(systemName: ring.symbol).font(.system(size: symbol)) }
-            ViewThatFits(in: .horizontal) {
-                Text(verbatim: ring.day(from: reference)).fixedSize()
-                Text(verbatim: ring.day(from: reference, compact: true)).minimumScaleFactor(0.8)
+            Group {
+                if counting {
+                    RingCountdown(ring: ring).minimumScaleFactor(0.8)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: ring.day(from: reference)).fixedSize()
+                        Text(verbatim: ring.day(from: reference, compact: true)).minimumScaleFactor(0.8)
+                    }
+                }
             }
             .font(.system(size: size, weight: .semibold, design: .rounded))
             .lineLimit(1)
@@ -225,16 +253,26 @@ private struct HomeRings: View {
             HStack(spacing: 0) {
                 let daySize = min((single ? 18 : 16) * dayScale, 21)
                 let timeSize = (single ? 59 : medium ? 53 : 49) * timeScale
-                let timeHeight = max(0, min(height - 58, max(single ? 62 : 54, timeSize * 1.08)))
+                let spacing: CGFloat = single ? 8 : 9
+                let counting = NextRingTimeline.showsCountdown(for: lead, at: reference)
+                let countdownSize = min(nameSize, 21)
+                let countdown = counting ? ceil(countdownSize * 1.2) + spacing : 0
+                let timeHeight = max(0, min(height - 58 - countdown, max(single ? 62 : 54, timeSize * 1.08)))
                 let name = lead.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                VStack(alignment: .leading, spacing: single ? 8 : 9) {
+                VStack(alignment: .leading, spacing: spacing) {
                     RingDay(ring: lead, reference: reference, size: daySize,
                             symbol: single && !lead.isNap ? nil : 20, gap: 6)
                         .foregroundStyle(ink.accent).widgetAccentable()
                     RingTime(ring: lead, size: timeSize)
                         .frame(height: timeHeight)
                         .foregroundStyle(ink.primary)
-                    if !name.isEmpty && dayScale < 1.2 && timeHeight + nameSize + daySize < height - 46 {
+                    if counting {
+                        RingCountdown(ring: lead)
+                            .font(.system(size: countdownSize, weight: .medium, design: .rounded))
+                            .minimumScaleFactor(0.8)
+                            .foregroundStyle(ink.secondary)
+                    }
+                    if !name.isEmpty && dayScale < 1.2 && timeHeight + countdown + nameSize + daySize < height - 46 {
                         Text(verbatim: name)
                             .font(.system(size: nameSize, weight: .medium, design: .rounded))
                             .lineLimit(1).truncationMode(.tail)

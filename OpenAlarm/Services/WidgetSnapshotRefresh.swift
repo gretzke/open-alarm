@@ -16,16 +16,17 @@ enum WidgetSnapshotRefresh {
         let key = "uitestSeedWidget"
         let explicit = arguments.firstIndex(of: key).flatMap { arguments.dropFirst($0 + 1).first }
         if let explicit {
-            defaults.set(true, forKey: key)
+            defaults.set(explicit, forKey: key)
             store.write(seed(explicit))
             reload()
         }
-        if defaults.bool(forKey: key) {
+        if let name = defaults.string(forKey: key) {
             // A background intent launch has no launch arguments. A normal
             // foreground launch ends the seed, retaining the tapped editor ID.
             seededRows = store.read()?.rows ?? []
             AlarmWidgetAction.handler = { id, target, revision, occurrence in
                 defer { reload() }
+                if name == "list-slow" { try? await Task.sleep(for: .seconds(3)) }
                 guard var snapshot = store.read(),
                       let index = snapshot.rows.firstIndex(where: { $0.id == id && $0.revision == revision }),
                       snapshot.rows[index].allows(target) else { return }
@@ -44,7 +45,7 @@ enum WidgetSnapshotRefresh {
                     forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
                 ) { _ in
                     Task { @MainActor in
-                        guard UserDefaults.standard.bool(forKey: key) else { return }
+                        guard UserDefaults.standard.string(forKey: key) != nil else { return }
                         UserDefaults.standard.removeObject(forKey: key)
                         install()
                     }
@@ -145,11 +146,20 @@ enum WidgetSnapshotRefresh {
         )
         let rings: [WidgetSnapshot.Ring]
         switch state {
-        case "list", "list-overflow", "list-active", "list-tasks", "list-stopped",
+        case "list", "list-slow", "list-overflow", "list-active", "list-tasks", "list-stopped",
              "list-mismatch", "list-one", "list-two", "list-strip", "list-empty":
             return listSeed(state)
         case "none": rings = []
         case "one": rings = [single]
+        case "next-2h", "next-1h", "next-40m", "next-9h30", "next-many":
+            let minutes: [Double] = ["next-1h": [62], "next-40m": [41], "next-9h30": [571], "next-many": [136, 226, 736]][state] ?? [136]
+            let calendar = Calendar.current
+            rings = minutes.map {
+                let time = calendar.dateComponents([.hour, .minute], from: now.addingTimeInterval($0 * 60))
+                return .init(alarmID: UUID(), isNap: false, name: single.name,
+                             schedule: .wallClock(hour: time.hour ?? 0, minute: time.minute ?? 0,
+                                                  repeatDays: AlarmWeekday.allCases))
+            }
         case "nap": rings = [nap]
         case "many":
             rings = [single, nap, .init(alarmID: UUID(), isNap: false, name: "",

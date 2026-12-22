@@ -22,6 +22,9 @@ final class WidgetSnapshotPublisher {
     private var lastReadable: WidgetSnapshot?
     private var dirty = false
     private var forceReload = false
+    private var actions = 0
+    private var actionCount = 0
+    private var actionsEnded: CheckedContinuation<Void, Never>?
 
     init(
         store: WidgetSnapshotStore,
@@ -56,6 +59,20 @@ final class WidgetSnapshotPublisher {
         self.observations = observations
     }
 
+    /// An action saves the model before AlarmKit has all registrations. Refreshes
+    /// requested in between wait, so the widget only gets the final state.
+    func refresh(after action: () async -> Void) async {
+        actions += 1
+        actionCount += 1
+        await action()
+        actions -= 1
+        if actions == 0 {
+            actionsEnded?.resume()
+            actionsEnded = nil
+        }
+        await refresh(force: true).value
+    }
+
     @discardableResult
     func refresh(force: Bool = false) -> Task<Void, Never> {
         dirty = true
@@ -63,14 +80,21 @@ final class WidgetSnapshotPublisher {
         if let running { return running }
         let task = Task {
             while dirty {
+                if actions > 0 { await withCheckedContinuation { actionsEnded = $0 } }
+                let count = actionCount
                 let forced = forceReload
                 dirty = false
                 forceReload = false
                 // Keep all I/O and WidgetKit work off the scheduler's actor.
-                lastReadable = await Task.detached(priority: .utility) { [store, read, reload, lastReadable] in
+                lastReadable = await Task.detached(priority: .utility) { [store, read, reload, lastReadable, self] in
                     let previous = store.read()
                     let reference = previous ?? lastReadable
                     var next = try? await read()
+                    // An action began during this read. Its own refresh reads again.
+                    guard await actionCount == count else {
+                        await refresh(force: forced)
+                        return reference
+                    }
                     next?.preserveReferences(from: reference)
                     if forced || previous?.rings != next?.rings || previous?.rows != next?.rows
                         || previous?.timeZoneIdentifier != next?.timeZoneIdentifier {

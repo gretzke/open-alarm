@@ -323,6 +323,7 @@
 "widget_no_alarm" = "No alarm";
 "widget_unavailable" = "Alarm data unavailable";
 "widget_sample_name" = "Early shift";
+"widget_countdown %@" = "in %@";
 
 "widget_alarm_list" = "Alarms";
 "widget_action" = "Action";

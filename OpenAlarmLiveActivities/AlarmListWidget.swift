@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import WidgetKit
 
@@ -17,6 +18,7 @@ struct AlarmListWidget: Widget {
 
 private struct AlarmListProvider: TimelineProvider {
     typealias Entry = AlarmListTimeline.Entry
+    private static let logger = Logger(subsystem: "com.gretzke.openalarm", category: "WidgetAction")
 
     func placeholder(in context: Context) -> Entry {
         Entry(date: .now, rows: [
@@ -36,6 +38,7 @@ private struct AlarmListProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
         let list = timeline()
+        Self.logger.info("Built the alarm list timeline")
         completion(Timeline(entries: list.entries, policy: .after(list.reloadAt)))
     }
 }
@@ -175,6 +178,7 @@ private struct ListAlarmRow: View {
                             .frame(height: min(space, metrics.time * 1.12))
                             .foregroundStyle(row.state == .off ? ink.off : ink.primary)
                         RepeatLine(row: row, size: metrics.caption, ink: ink)
+                            .invalidatableContent()
                     }
                     .frame(maxWidth: .infinity, alignment: portrait ? .center : .leading)
                     if row.state.locked {
@@ -273,16 +277,9 @@ private struct AlarmControls: View {
         HStack(spacing: portrait ? 22 : 10) {
             if row.canSkip || undo {
                 Button(intent: AlarmWidgetActionIntent(row: row, target: undo ? .undoSkip : .skipNext)) {
-                    ZStack {
-                        Circle().fill(undo ? ink.active : ink.well)
-                        Image(systemName: undo ? "arrow.uturn.backward" : "forward.end.fill")
-                            .font(.system(size: undo ? 18 : 17, weight: .semibold))
-                            .foregroundStyle(undo ? ink.hand : ink.primary)
-                            .blendMode(undo && ink.accented ? .destinationOut : .normal)
-                    }
-                    .frame(width: 32, height: 32)
-                    .compositingGroup().widgetAccentable(undo)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                    SkipLabel(undo: undo, ink: ink)
+                        .invalidatableContent()
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel(Text(verbatim: occurrenceLabel))
             }
@@ -303,6 +300,28 @@ private struct AlarmControls: View {
     }
 }
 
+private struct SkipLabel: View {
+    let undo: Bool
+    let ink: WidgetInk
+    @Environment(\.redactionReasons) private var redactions
+
+    var body: some View {
+        ZStack {
+            Circle().fill(undo ? ink.active : ink.well)
+            if redactions.contains(.invalidated) {
+                ProgressView().controlSize(.small).tint(undo ? ink.hand : ink.primary)
+            } else {
+                Image(systemName: undo ? "arrow.uturn.backward" : "forward.end.fill")
+                    .font(.system(size: undo ? 18 : 17, weight: .semibold))
+                    .foregroundStyle(undo ? ink.hand : ink.primary)
+                    .blendMode(undo && ink.accented ? .destinationOut : .normal)
+            }
+        }
+        .frame(width: 32, height: 32)
+        .compositingGroup().widgetAccentable(undo)
+    }
+}
+
 private struct AlarmSwitch: ToggleStyle {
     let ink: WidgetInk
 
@@ -319,6 +338,7 @@ private struct AlarmSwitch: ToggleStyle {
                         .padding(.horizontal, 3)
                 }
                 .compositingGroup().widgetAccentable(enabled)
+                .invalidatableContent()
                 .frame(width: 52, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)

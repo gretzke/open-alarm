@@ -84,6 +84,12 @@ struct NextRingTimeline: Sendable {
         let state: State
     }
 
+    static let countdownWindow: TimeInterval = 9 * 3600
+
+    static func showsCountdown(for ring: NextRing, at date: Date) -> Bool {
+        ring.date > date && ring.date.timeIntervalSince(date) <= countdownWindow
+    }
+
     let entries: [Entry]
     let reloadAt: Date
 
@@ -97,11 +103,12 @@ struct NextRingTimeline: Sendable {
         let horizon = min(now.addingTimeInterval(48 * 3600), cutoff)
         var cursor = now
         var result: [Entry] = []
-        while cursor < horizon && result.count < 11 {
+        while cursor < horizon && result.count < 21 {
             let rings = NextRingResolver.rings(in: snapshot, after: cursor, calendar: calendar)
             result.append(Entry(date: cursor, state: rings.isEmpty ? .empty : .rings(Array(rings.prefix(3)))))
             let midnight = calendar.dateInterval(of: .day, for: cursor)?.end ?? horizon
-            cursor = min(horizon, midnight, rings.first?.date ?? horizon)
+            let boundaries = rings.first.map { [$0.date.addingTimeInterval(-Self.countdownWindow), $0.date] } ?? []
+            cursor = min(horizon, midnight, boundaries.first { $0 > cursor } ?? horizon)
         }
         result.append(Entry(date: cursor, state: .unavailable))
         entries = result

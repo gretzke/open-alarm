@@ -323,6 +323,7 @@
 "widget_no_alarm" = "Kein Alarm";
 "widget_unavailable" = "Alarmdaten nicht verfügbar";
 "widget_sample_name" = "Frühschicht";
+"widget_countdown %@" = "in %@";
 
 "widget_alarm_list" = "Wecker";
 "widget_action" = "Aktion";

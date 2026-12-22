@@ -748,3 +748,107 @@ extension AlarmWidgetActionTests {
         XCTAssertEqual(due.retainedBridges, [id])
     }
 }
+
+extension AlarmWidgetActionTests {
+    func testRepeatedTapsFromOneSnapshotSkipOnce() async throws {
+        let alarm = makeAlarm(.repeating)
+        let store = try await makeStore([alarm])
+        let shown = try row(alarm.id)
+        let start = manager.calls.count
+        manager.holdNextSchedule = true
+        let held = expectation(description: "First bridge suspended")
+        manager.onHold = { held.fulfill() }
+        func skip() -> Task<Void, Never> {
+            Task {
+                await store.performWidgetAction(id: alarm.id, target: .skipNext, revision: shown.revision,
+                                                occurrence: shown.nextOccurrence)
+            }
+        }
+        let first = skip()
+        let result = await XCTWaiter.fulfillment(of: [held], timeout: 3)
+        XCTAssertEqual(result, .completed)
+        let others = [skip(), skip()]
+        await Task.yield()
+        // Phase cleanup of the weekly registration, then the held bridge.
+        XCTAssertEqual(manager.calls.dropFirst(start).prefix(2), [.stop(alarm.id), .cancel(alarm.id)])
+        XCTAssertEqual(manager.calls.count, start + 3)
+        manager.releaseSchedule()
+        await first.value
+        let saved = persistence.loadUserAlarms()
+        for tap in others { await tap.value }
+
+        let model = try XCTUnwrap(saved.first)
+        let bridges = try XCTUnwrap(model.activeOverride?.bridgeAlarmIDs)
+        XCTAssertTrue(model.isSkippingNext)
+        XCTAssertEqual(model.activeOverride?.restoreAnchorDate, shown.nextOccurrence)
+        XCTAssertEqual(persistence.loadUserAlarms(), saved)
+        let calls = manager.calls.dropFirst(start)
+        XCTAssertEqual(calls.filter { if case .schedule = $0 { true } else { false } }, bridges.map { .schedule($0) })
+        XCTAssertEqual(calls.filter { if case .schedule = $0 { false } else { true } }, [.stop(alarm.id), .cancel(alarm.id)])
+        XCTAssertEqual(Set(manager.requests.keys), Set(bridges))
+    }
+
+    func testOtherTargetsFromTheSameSnapshotAreRefusedAfterSkip() async throws {
+        let alarm = makeAlarm(.repeating)
+        let store = try await makeStore([alarm])
+        let shown = try row(alarm.id)
+        await store.performWidgetAction(id: alarm.id, target: .skipNext, revision: shown.revision,
+                                        occurrence: shown.nextOccurrence)
+        let skipped = try row(alarm.id)
+        XCTAssertEqual(skipped.state, .skipped)
+        let saved = persistence.loadUserAlarms()
+        let calls = manager.calls
+        for target in [AlarmWidgetTarget.undoSkip, .off] {
+            await store.performWidgetAction(id: alarm.id, target: target, revision: shown.revision)
+            XCTAssertEqual(manager.calls, calls, "\(target)")
+            XCTAssertEqual(persistence.loadUserAlarms(), saved, "\(target)")
+            XCTAssertEqual(try row(alarm.id), skipped, "\(target)")
+        }
+
+        await store.performWidgetAction(id: alarm.id, target: .undoSkip, revision: skipped.revision)
+        XCTAssertEqual(try row(alarm.id).state, .on)
+        XCTAssertEqual(Set(manager.requests.keys), [alarm.id])
+        let restored = persistence.loadUserAlarms()
+        let restoredCalls = manager.calls
+        await store.performWidgetAction(id: alarm.id, target: .undoSkip, revision: skipped.revision)
+        XCTAssertEqual(manager.calls, restoredCalls)
+        XCTAssertEqual(persistence.loadUserAlarms(), restored)
+    }
+
+    func testEachActionPublishesOnlyItsFinalSnapshot() async throws {
+        let alarm = makeAlarm(.repeating)
+        let store = try await makeStore([alarm])
+        let storage = WidgetSnapshotStore(defaults: defaults)
+        let writes = AsyncStream<Row.State?>.makeStream()
+        let publisher = WidgetSnapshotPublisher(store: storage, read: { [manager, persistence] in
+            try await persistence.widgetSnapshot(registrations: manager.alarms, now: .now)
+        }, reload: { writes.continuation.yield(storage.read()?.rows.first?.state) })
+        let oldHandler = AlarmWidgetAction.handler
+        let oldPublisher = WidgetSnapshotPublisher.installed
+        defer {
+            AlarmWidgetAction.handler = oldHandler
+            WidgetSnapshotPublisher.installed = oldPublisher
+        }
+        AlarmWidgetAction.handler = { id, target, revision, occurrence in
+            await store.performWidgetAction(id: id, target: target, revision: revision, occurrence: occurrence)
+        }
+        WidgetSnapshotPublisher.installed = publisher
+        publisher.observeChanges(in: .default, significantTimeChange: .init("testTimeChange"))
+        await publisher.refresh().value
+        // Give an interim refresh time to finish between two AlarmKit calls.
+        manager.beforeWrite = { _ in try await Task.sleep(for: .milliseconds(50)) }
+        for target in [AlarmWidgetTarget.skipNext, .undoSkip, .off, .on] {
+            let shown = try row(alarm.id)
+            await AlarmWidgetAction.perform(id: alarm.id.uuidString, target: target.rawValue,
+                                            revision: shown.revision, occurrence: shown.nextOccurrence)
+            // The observer reports each save from a later main actor job.
+            try await Task.sleep(for: .milliseconds(50))
+            await publisher.refresh().value
+        }
+        manager.beforeWrite = nil
+        writes.continuation.finish()
+        var states: [Row.State?] = []
+        for await state in writes.stream { states.append(state) }
+        XCTAssertEqual(states, [.on, .skipped, .on, .off, .on])
+    }
+}
