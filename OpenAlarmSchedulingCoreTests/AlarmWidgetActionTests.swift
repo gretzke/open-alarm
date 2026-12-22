@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import OpenAlarmSchedulingCore
 
@@ -853,6 +854,43 @@ extension AlarmWidgetActionTests {
         var states: [Row.State?] = []
         for await state in writes.stream { states.append(state) }
         XCTAssertEqual(states, [.on, .skipped, .on, .off, .on])
+    }
+
+    func testReadOverlappedByAnActionIsNotPublished() async throws {
+        let storage = WidgetSnapshotStore(defaults: defaults)
+        let fire = Date.now.addingTimeInterval(7200)
+        let ring = WidgetSnapshot.Ring(alarmID: UUID(), isNap: false, name: "", schedule: .fixed(fire))
+        let rings = OSAllocatedUnfairLock(initialState: [ring])
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let reading = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let writes = AsyncStream<Int?>.makeStream()
+        let publisher = WidgetSnapshotPublisher(store: storage, read: {
+            let snapshot = WidgetSnapshot(publishedAt: .now, rings: rings.withLock { $0 })
+            if reads.withLock({ $0 += 1; return $0 }) == 1 {
+                reading.continuation.yield()
+                for await _ in resume.stream { break }
+            }
+            return snapshot
+        }, reload: { writes.continuation.yield(storage.read()?.rings.count) })
+        let refresh = publisher.refresh()
+        for await _ in reading.stream { break }
+        let started = AsyncStream<Void>.makeStream()
+        let action = Task {
+            await publisher.refresh {
+                rings.withLock { $0 = [] }
+                started.continuation.yield()
+            }
+        }
+        for await _ in started.stream { break }
+        resume.continuation.yield()
+        await action.value
+        await refresh.value
+        writes.continuation.finish()
+        var counts: [Int?] = []
+        for await count in writes.stream { counts.append(count) }
+        XCTAssertEqual(counts, [0])
+        XCTAssertEqual(storage.read()?.rings, [])
     }
 
     func testHangingActionDelaysRefreshesOnlyForTheLimit() async throws {
