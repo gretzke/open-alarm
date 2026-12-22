@@ -775,3 +775,111 @@ final class OffWhileRunningTests: ActiveOccurrenceTestCase {
         XCTAssertEqual(manager.calls, calls)
     }
 }
+
+extension OffWhileRunningTests {
+    func testRound2EarlyBridgeKeepsDelayedSnooze() async throws {
+        let o = try await prepare(.modified)
+        let calendar = Calendar.current
+        let now = try XCTUnwrap(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: .now))
+        guardTime = now
+        let due = now.addingTimeInterval(-60)
+        var alarm = o.alarm
+        alarm.trigger = .time(hour: 13, minute: 0)
+        alarm.nextTriggerOverrideDate = due
+        alarm.activeOverride?.restoreAnchorDate = now.addingTimeInterval(3600)
+        persistence.saveUserAlarms([alarm])
+        try await register(alarm, id: o.id, date: due, schedule: .fixed(due), settings: initialSettings)
+        let bridge = Occurrence(kind: .modified, alarm: alarm, store: launchStore())
+        try await ring(bridge)
+        try await bridge.store.setAlarmEnabled(alarm, enabled: false)
+        manager.expireUnansweredOneShot(bridge.id)
+        await bridge.store.handleAppOpened()
+        let row = try XCTUnwrap(snapshot(at: now).rows.first)
+        await bridge.store.performWidgetAction(id: alarm.id, target: .on, revision: row.revision, now: { now })
+        let override = try XCTUnwrap(persistence.loadUserAlarms().first?.activeOverride)
+        XCTAssertEqual(override.kind, .skipNext)
+        XCTAssertEqual(override.bridgeAlarmIDs.first, bridge.id)
+        XCTAssertEqual(override.bridgeAlarmIDs.count, SchedulingConstants.bridgeWindowSize + 1)
+        try await lockScreenSnooze(bridge)
+        XCTAssertNotNil(manager.requests[bridge.id])
+    }
+
+    func testRound2GraceRetriesEarlyWakeAndReadFailure() async throws {
+        for early in [true, false] {
+            let o = try await begin(.repeating, .ring)
+            try await turnOff(o, .ring)
+            manager.alerting.remove(o.id)
+            let due = try XCTUnwrap(references.reference(alarmKitID: o.id)?.expectedFireDate)
+            let end = due.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds)
+            var now = end.addingTimeInterval(-0.1)
+            var wakeEarly = false
+            let store = AlarmStore(
+                alarmManager: manager, permissionService: permissions,
+                notificationPermissionService: TestNotificationPermissions(),
+                environment: AlarmStoreEnvironment(
+                    liveActivitiesEnabled: { true }, isInteractivelyVisible: { true }, syncNapActivity: { _ in },
+                    stopNapActivity: {}, openSettings: {}, protectedDataAvailableNotification: nil,
+                    now: {
+                        if wakeEarly {
+                            wakeEarly = false
+                            return end.addingTimeInterval(-0.001)
+                        }
+                        return now
+                    }
+                ),
+                userDefaults: defaults, wakeCheckNotificationService: notifications
+            )
+            await store.handleAppOpened()
+            XCTAssertNotNil(manager.requests[o.id])
+            let removed = expectation(description: "Retry removes unanswered weekly request")
+            manager.onCancel = { if $0 == o.id { removed.fulfill() } }
+            now = end
+            wakeEarly = early
+            manager.failNextRead = !early
+            await fulfillment(of: [removed], timeout: 3)
+            XCTAssertNil(manager.requests[o.id])
+            XCTAssertEqual(store.runtimePhases[o.id], .idle)
+            manager.onCancel = nil
+        }
+    }
+
+    func testRound2ResumedBridgeRowRecoversAtGraceEnd() async throws {
+        for widget in [false, true] {
+            guardTime = nil
+            let o = try await prepare(.modified, age: 120)
+            try await ring(o)
+            try await turnOff(o, .ring)
+            manager.expireUnansweredOneShot(o.id)
+            await o.store.handleAppOpened()
+            let due = try XCTUnwrap(references.reference(alarmKitID: o.id)?.expectedFireDate)
+            let end = due.addingTimeInterval(SchedulingConstants.dueBridgeGraceSeconds)
+            guardTime = end.addingTimeInterval(-0.2)
+            if widget {
+                let row = try XCTUnwrap(snapshot().rows.first)
+                await o.store.performWidgetAction(id: o.alarm.id, target: .on, revision: row.revision)
+            } else {
+                try await o.store.setAlarmEnabled(o.alarm, enabled: true)
+            }
+            XCTAssertEqual(o.store.alarms.first?.activeOverride?.bridgeAlarmIDs, [o.id])
+            XCTAssertNotNil(manager.requests[o.alarm.id])
+            let retired = expectation(description: "Bridge mapping expires without another open or update")
+            let observation = o.store.$alarms.filter { $0.first?.activeOverride == nil }.prefix(1).sink { _ in
+                retired.fulfill()
+            }
+            guardTime = end
+            await fulfillment(of: [retired], timeout: 3)
+            observation.cancel()
+            XCTAssertEqual(try snapshot().rows.first?.state, .on)
+            XCTAssertEqual(Set(manager.requests.keys), [o.alarm.id])
+        }
+    }
+
+    func testRound2ModifiedFixtureAtHourBoundary() async throws {
+        let calendar = Calendar.current
+        let due = try XCTUnwrap(calendar.date(bySettingHour: 3, minute: 0, second: 30, of: .now))
+        let o = try await prepare(.modified, age: -due.timeIntervalSinceNow)
+        let regular = due.addingTimeInterval(-60)
+        XCTAssertEqual(o.alarm.hour, calendar.component(.hour, from: regular))
+        XCTAssertEqual(o.alarm.minute, calendar.component(.minute, from: regular))
+    }
+}
