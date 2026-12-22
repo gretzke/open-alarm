@@ -214,8 +214,9 @@ struct NextRingTimelineTests {
 
     @Test func countdownsStayWithinTheEntryCap() throws {
         let now = try instant("2026-12-21T00:00:00Z")
-        let offsets = (0..<8).map { Double($0) * 6 * 3600 + 3600 }
-        let full = try timeline(offsets, from: now)
+        // Each ring needs an entry for its countdown and one for its time.
+        let full = try timeline([9.5, 19, 28.5, 38, 47.5].map { $0 * 3600 }, from: now)
+        #expect(full.entries.count > 11)
         #expect(full.entries.last == .init(date: now.addingTimeInterval(172800), state: .unavailable))
         let sparse = try timeline([36000, 86400, 136800], from: now)
         #expect(sparse.entries.last == .init(date: now.addingTimeInterval(172800), state: .unavailable))
