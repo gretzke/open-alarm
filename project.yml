@@ -27,7 +27,7 @@ targets:
         PRODUCT_NAME: OpenAlarm
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: 5.0
-        CURRENT_PROJECT_VERSION: 118
+        CURRENT_PROJECT_VERSION: 119
         MARKETING_VERSION: 1.3.0
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OpenAlarm/Info.plist
@@ -87,7 +87,7 @@ targets:
         PRODUCT_NAME: OpenAlarmLiveActivities
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: 5.0
-        CURRENT_PROJECT_VERSION: 118
+        CURRENT_PROJECT_VERSION: 119
         MARKETING_VERSION: 1.3.0
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OpenAlarmLiveActivities/Info.plist
