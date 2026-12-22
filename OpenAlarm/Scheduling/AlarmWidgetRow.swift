@@ -13,12 +13,14 @@ enum AlarmWidgetAction {
     private nonisolated static let signposter = OSSignposter(subsystem: "com.gretzke.openalarm", category: "WidgetAction")
 
     static func perform(id: String, target: String, revision: String, occurrence: Date? = nil) async {
+        // Repeated taps overlap, so each call needs its own intervals.
+        let signpost = signposter.makeSignpostID()
         // On a cold launch the process age is the launch latency.
-        signposter.emitEvent("Process age", "\(processAge, format: .fixed(precision: 3), privacy: .public) s")
-        let action = signposter.beginInterval("Perform")
+        signposter.emitEvent("Process age", id: signpost, "\(processAge, format: .fixed(precision: 3), privacy: .public) s")
+        let action = signposter.beginInterval("Perform", id: signpost)
         defer { signposter.endInterval("Perform", action) }
         func handle() async {
-            let interval = signposter.beginInterval("Handler")
+            let interval = signposter.beginInterval("Handler", id: signpost)
             defer { signposter.endInterval("Handler", interval) }
             if let id = UUID(uuidString: id), let target = AlarmWidgetTarget(rawValue: target) {
                 await handler?(id, target, revision, occurrence)
@@ -28,7 +30,7 @@ enum AlarmWidgetAction {
         var refresh: OSSignpostIntervalState?
         await publisher.refresh {
             await handle()
-            refresh = signposter.beginInterval("Refresh")
+            refresh = signposter.beginInterval("Refresh", id: signpost)
         }
         if let refresh { signposter.endInterval("Refresh", refresh) }
     }
