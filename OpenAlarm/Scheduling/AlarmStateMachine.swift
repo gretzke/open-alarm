@@ -339,7 +339,11 @@ enum AlarmStateMachine {
         var updated = alarm
         updated.snoozeCount = 0
         if lifecycleState != .awaitingWakeCheck {
-            updated.changedWhileRunning = false
+            // Stop still needs the edit to retire a retained bridge and restore
+            // the weekly schedule, even if an earlier check just ended.
+            if alarm.activeOverride?.bridgeAlarmIDs.isEmpty != false {
+                updated.changedWhileRunning = false
+            }
             updated.armedEditDate = nil
         }
         if let isEnabled {

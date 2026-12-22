@@ -1012,6 +1012,15 @@ final class AlarmStore: ObservableObject {
         backUpAlarmSettingsAfterLocalChange()
     }
 
+    private func protectedBridges(for alarm: UserAlarm, state: AlarmRunningState) -> [UUID] {
+        let now = environment.now()
+        // The intent can start after AlarmKit has stopped reporting the alert.
+        return (alarm.activeOverride?.bridgeAlarmIDs ?? []).filter { id in
+            state.retainedBridges.contains(id)
+                || alertReferenceStore.reference(alarmKitID: id)?.isRecentlyDue(at: now) == true
+        }
+    }
+
     private func retainBridges(at index: Int, keeping ids: [UUID]) {
         guard var override = alarms[index].activeOverride else { return }
         override.bridgeAlarmIDs.removeAll { !ids.contains($0) && cancelAuxiliaryRegistration(id: $0) }
@@ -1589,8 +1598,9 @@ final class AlarmStore: ObservableObject {
     private func clearEditedOverride(for alarmID: UUID) {
         guard let index = alarms.firstIndex(where: { $0.id == alarmID }),
               alarms[index].changedWhileRunning, alarms[index].activeOverride != nil else { return }
-        let state = runningState(alarms[index], registrations: try? alarmManager.alarms)
-        retainBridges(at: index, keeping: state.retainedBridges)
+        let alarm = alarms[index]
+        let state = runningState(alarm, registrations: try? alarmManager.alarms)
+        retainBridges(at: index, keeping: protectedBridges(for: alarm, state: state))
     }
 
     func completeDisarmChallenge(for alarmID: UUID) async {
