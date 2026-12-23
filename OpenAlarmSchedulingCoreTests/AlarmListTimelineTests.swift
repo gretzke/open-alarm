@@ -48,9 +48,9 @@ struct AlarmListTimelineTests {
             .init(alarmID: alarm.id, isNap: false, name: "", schedule: .fixed(tuesday))
         ], rows: [row(at: start)])
         let timeline = AlarmListTimeline(snapshot: snapshot, now: start, calendar: calendar)
-        #expect(timeline.entries.map { $0.rows?.first?.state } == [.skipped, .on, .ringing, nil])
+        #expect(timeline.entries.filter { $0.countdowns.isEmpty }.map { $0.rows?.first?.state } == [.skipped, .on, .ringing, nil])
         #expect(timeline.entries[1].rows?.first == row(at: monday))
-        #expect(timeline.entries[2].date == tuesday)
+        #expect(timeline.entries.first { $0.rows?.first?.state == .ringing }?.date == tuesday)
         #expect(timeline.entries.last?.date == start.addingTimeInterval(48 * 3600))
         #expect(AlarmListTimeline(snapshot: snapshot, now: tuesday, calendar: calendar).entries.first?.rows?.first?.state == .ringing)
         #expect(AlarmListTimeline(snapshot: nil, now: start, calendar: calendar).entries.first?.rows == nil)
@@ -98,6 +98,60 @@ struct AlarmListTimelineTests {
 }
 
 extension AlarmListTimelineTests {
+    private func daily(_ hour: Int, state: WidgetSnapshot.Row.State = .on) -> WidgetSnapshot.Row {
+        .init(id: UUID(), hour: hour, minute: 0, repeatDays: AlarmWeekday.allCases,
+              state: state, canSkip: state == .on, revision: "")
+    }
+
+    private func timeline(_ rows: [WidgetSnapshot.Row], now: Date, minuteBudget: Int = 540) -> AlarmListTimeline {
+        let rings = rows.map {
+            WidgetSnapshot.Ring(alarmID: $0.id, isNap: false, name: "",
+                                schedule: .wallClock(hour: $0.hour, minute: $0.minute, repeatDays: $0.repeatDays))
+        }
+        let snapshot = WidgetSnapshot(publishedAt: now, rings: rings, rows: rows)
+        return AlarmListTimeline(snapshot: snapshot, now: now, calendar: calendar, minuteBudget: minuteBudget)
+    }
+
+    @Test func countdownAlignsToRingAndStopsAtOne() throws {
+        let row = daily(8)
+        let now = Date(timeIntervalSinceReferenceDate: 700)
+        let ring = now.addingTimeInterval(468 * 60 + 20)
+        let entries = timeline([row], now: now).entries
+        #expect(entries.first?.countdowns[row.id] == 469)
+        #expect(entries.dropFirst().first?.date == now.addingTimeInterval(20))
+        #expect(entries.dropFirst().first?.countdowns[row.id] == 468)
+        #expect(entries.compactMap { $0.countdowns[row.id] } == Array((1...469).reversed()))
+        let ringing = try #require(entries.first { $0.date == ring })
+        #expect(ringing.rows?.first?.state == .ringing)
+        #expect(ringing.countdowns.isEmpty)
+    }
+
+    @Test func onlyEnabledRowsInsideWindowCountDown() {
+        let now = Date(timeIntervalSinceReferenceDate: 0)
+        let far = daily(10)
+        let rows = [daily(2, state: .off), daily(3, state: .skipped), daily(4, state: .tasks), far]
+        let entries = timeline(rows, now: now).entries
+        #expect(entries.first?.countdowns == [:])
+        #expect(entries.dropFirst().first?.date == now.addingTimeInterval(3600))
+        #expect(entries.dropFirst().first?.countdowns == [far.id: 540])
+        #expect(entries.allSatisfy { $0.countdowns.keys.allSatisfy { $0 == far.id } })
+    }
+
+    @Test(arguments: [180, 540]) func rowsShareMinuteStepsAndBudget(budget: Int) throws {
+        let now = Date(timeIntervalSinceReferenceDate: 0)
+        let first = daily(7), second = daily(8), later = daily(10)
+        let entries = timeline([first, second, later], now: now, minuteBudget: budget).entries
+        #expect(entries.first?.countdowns == [first.id: 420, second.id: 480])
+        #expect(entries.allSatisfy { $0.countdowns.values.allSatisfy { $0 > 0 } })
+        #expect(zip(entries, entries.dropFirst()).allSatisfy { $0.date < $1.date })
+        #expect(entries.count <= 600)
+        #expect(entries.filter { !$0.countdowns.isEmpty }.count == budget)
+        #expect(entries.dropFirst(budget).allSatisfy { $0.countdowns.isEmpty })
+        let lastRing = try #require(entries.first { $0.date == now.addingTimeInterval(10 * 3600) })
+        #expect(lastRing.rows?.last?.state == .ringing)
+        #expect(entries.last?.rows == nil)
+    }
+
     @Test func firstUnrepresentedTransitionIsUnavailable() {
         let start = Date(timeIntervalSinceReferenceDate: 0)
         let rows = (0..<14).map {

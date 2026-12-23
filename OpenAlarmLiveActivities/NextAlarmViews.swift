@@ -43,14 +43,13 @@ private extension NextRing {
     var time: String { date.formatted(date: .omitted, time: .shortened) }
 }
 
-private struct RingCountdown: View {
+struct RingCountdown: View {
     let minutes: Int
     let locale: Locale
-    var width: Duration.UnitsFormatStyle.UnitWidth = .condensedAbbreviated
     var circular = false
 
     var text: Text {
-        let duration = NextRingTimeline.countdownText(minutes: minutes, locale: locale, width: width)
+        let duration = NextRingTimeline.countdownText(minutes: minutes, locale: locale)
         if circular { return Text(verbatim: duration) }
         return Text("in \(duration)", comment: "Time remaining until the next alarm. The placeholder is a duration.")
     }
@@ -171,7 +170,7 @@ private struct LockRing: View {
             Label {
                 let time = ring.isFixed ? Text(ring.date, style: .time) : Text(verbatim: ring.time)
                 if let minutes {
-                    Text("\(time) · \(RingCountdown(minutes: minutes, locale: locale, width: .narrow).text)")
+                    Text("\(time) · \(RingCountdown(minutes: minutes, locale: locale).text)")
                 } else {
                     Text("\(ring.day(from: reference, compact: true)) \(time)")
                 }
@@ -190,7 +189,7 @@ private struct LockRing: View {
                         .frame(width: 62 * scale, height: 24 * scale)
                     Group {
                         if let minutes {
-                            RingCountdown(minutes: minutes, locale: locale, width: .narrow, circular: true)
+                            RingCountdown(minutes: minutes, locale: locale, circular: true)
                         } else {
                             Text(verbatim: ring.day(from: reference, compact: true))
                         }

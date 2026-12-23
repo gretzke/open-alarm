@@ -29,7 +29,8 @@ private struct AlarmListProvider: TimelineProvider {
     }
 
     private func timeline() -> AlarmListTimeline {
-        AlarmListTimeline(snapshot: WidgetSnapshotStore().read(), now: .now, calendar: .current)
+        // Archiving a full nine hours of interactive rows exceeds WidgetKit's watchdog.
+        AlarmListTimeline(snapshot: WidgetSnapshotStore().read(), now: .now, calendar: .current, minuteBudget: 180)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
@@ -93,7 +94,8 @@ private struct AlarmListView: View {
                 let hidden = rows.count - visible.count
                 VStack(spacing: metrics.gap) {
                     ForEach(visible) { row in
-                        ListAlarmRow(row: row, date: entry.date, metrics: metrics, ink: ink)
+                        ListAlarmRow(row: row, date: entry.date, minutes: entry.countdowns[row.id],
+                                     metrics: metrics, ink: ink)
                             .overlay(alignment: .bottom) {
                                 if row.id != visible.last?.id || hidden > 0 {
                                     Rectangle().fill(ink.separator).frame(height: 0.5)
@@ -146,6 +148,7 @@ private extension WidgetSnapshot.Row.State {
 private struct ListAlarmRow: View {
     let row: WidgetSnapshot.Row
     let date: Date
+    let minutes: Int?
     let metrics: ListMetrics
     let ink: WidgetInk
 
@@ -177,7 +180,7 @@ private struct ListAlarmRow: View {
                         RingTime(ring: time, size: metrics.time, centered: portrait)
                             .frame(height: min(space, metrics.time * 1.12))
                             .foregroundStyle(row.state == .off ? ink.off : ink.primary)
-                        RepeatLine(row: row, size: metrics.caption, ink: ink)
+                        RepeatLine(row: row, minutes: minutes, size: metrics.caption, ink: ink)
                             .invalidatableContent()
                     }
                     .frame(maxWidth: .infinity, alignment: portrait ? .center : .leading)
@@ -236,8 +239,10 @@ private func repeatLabel(_ days: [AlarmWeekday], spoken: Bool) -> String {
 
 private struct RepeatLine: View {
     let row: WidgetSnapshot.Row
+    let minutes: Int?
     let size: CGFloat
     let ink: WidgetInk
+    @Environment(\.locale) private var locale
 
     var body: some View {
         HStack(spacing: 6) {
@@ -255,6 +260,14 @@ private struct RepeatLine: View {
                 }
             }
             .font(.system(size: size, weight: .medium, design: .rounded))
+            if let minutes {
+                HStack(spacing: 6) {
+                    Text(verbatim: "·")
+                    RingCountdown(minutes: minutes, locale: locale)
+                }
+                .font(.system(size: size, weight: .medium, design: .rounded))
+                .foregroundStyle(ink.secondary).layoutPriority(1)
+            }
             if row.state == .skipped {
                 Text(verbatim: row.state.label)
                     .font(.system(size: min(size, 15), weight: .semibold, design: .rounded))

@@ -87,20 +87,26 @@ struct NextRingTimeline: Sendable {
 
     static let countdownWindow: TimeInterval = 9 * 3600
 
-    private static let minuteBudget = 540
-    private static let entryLimit = 600
-
-    static func showsCountdown(for ring: NextRing, at date: Date) -> Bool {
-        ring.date > date && ring.date.timeIntervalSince(date) <= countdownWindow
-    }
+    static let minuteBudget = 540
+    static let entryLimit = 600
 
     static func countdownMinutes(for ring: NextRing, at date: Date) -> Int? {
-        guard showsCountdown(for: ring, at: date) else { return nil }
-        return Int(ceil(ring.date.timeIntervalSince(date) / 60))
+        countdownMinutes(until: ring.date, at: date)
     }
 
-    static func countdownText(minutes: Int, locale: Locale, width: Duration.UnitsFormatStyle.UnitWidth) -> String {
-        Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: width).locale(locale))
+    static func countdownMinutes(until ringDate: Date, at date: Date) -> Int? {
+        let seconds = ringDate.timeIntervalSince(date)
+        guard seconds > 0, seconds <= countdownWindow else { return nil }
+        return Int(ceil(seconds / 60))
+    }
+
+    static func nextCountdownBoundary(ringDate: Date, minutes: Int?) -> Date {
+        let offset = minutes.map { Double($0 - 1) * 60 } ?? countdownWindow
+        return ringDate.addingTimeInterval(-offset)
+    }
+
+    static func countdownText(minutes: Int, locale: Locale) -> String {
+        Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .narrow).locale(locale))
     }
 
     let entries: [Entry]
@@ -129,12 +135,8 @@ struct NextRingTimeline: Sendable {
                 var minutes: Int?
                 if remaining > 0, let lead = rings.first {
                     minutes = Self.countdownMinutes(for: lead, at: cursor)
-                    if let minutes {
-                        remaining -= 1
-                        next = min(next, lead.date.addingTimeInterval(-Double(minutes - 1) * 60))
-                    } else {
-                        next = min(next, lead.date.addingTimeInterval(-Self.countdownWindow))
-                    }
+                    if minutes != nil { remaining -= 1 }
+                    next = min(next, Self.nextCountdownBoundary(ringDate: lead.date, minutes: minutes))
                 }
                 result.append(Entry(date: cursor, state: state, countdownMinutes: minutes))
                 cursor = next

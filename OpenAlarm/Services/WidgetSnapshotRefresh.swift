@@ -115,6 +115,12 @@ enum WidgetSnapshotRefresh {
             sample(22, 30, [], .on)
         ]
         switch state {
+        case "list-soon":
+            let time = Calendar.current.dateComponents([.hour, .minute], from: Date.now.addingTimeInterval(468 * 60))
+            let daily = sample(time.hour ?? 0, time.minute ?? 0, AlarmWeekday.allCases, .on)
+            let ring = WidgetSnapshot.Ring(alarmID: daily.id, isNap: false, name: "",
+                                           schedule: .wallClock(hour: daily.hour, minute: daily.minute, repeatDays: daily.repeatDays))
+            return WidgetSnapshot(publishedAt: .now, rings: [ring], rows: [daily, rows[2], rows[1]])
         case "list-empty": rows = []
         case "list-one": rows = [rows[0]]
         case "list-strip": rows = [sample(6, 45, AlarmWeekday.allCases.filter { $0 != .friday }, .off)]
@@ -146,7 +152,7 @@ enum WidgetSnapshotRefresh {
         )
         let rings: [WidgetSnapshot.Ring]
         switch state {
-        case "list", "list-slow", "list-overflow", "list-active", "list-tasks", "list-stopped",
+        case "list", "list-soon", "list-slow", "list-overflow", "list-active", "list-tasks", "list-stopped",
              "list-mismatch", "list-one", "list-two", "list-strip", "list-empty":
             return listSeed(state)
         case "none": rings = []

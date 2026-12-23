@@ -250,14 +250,11 @@ struct NextRingTimelineTests {
     func countdownText(language: String) {
         let locale = Locale(identifier: language)
         let values = [135, 61, 60, 59, 45, 1]
-        let narrow = values.map { NextRingTimeline.countdownText(minutes: $0, locale: locale, width: .narrow) }
-        let condensed = values.map { NextRingTimeline.countdownText(minutes: $0, locale: locale, width: .condensedAbbreviated) }
+        let narrow = values.map { NextRingTimeline.countdownText(minutes: $0, locale: locale) }
         if language == "en" {
             #expect(narrow == ["2h 15m", "1h 1m", "1h", "59m", "45m", "1m"])
-            #expect(condensed == ["2 hr 15 min", "1 hr 1 min", "1 hr", "59 min", "45 min", "1 min"])
         } else {
             #expect(narrow == ["2h 15min", "1h 1min", "1h", "59min", "45min", "1min"])
-            #expect(condensed == ["2 Std. 15 Min.", "1 Std. 1 Min.", "1 Std.", "59 Min.", "45 Min.", "1 Min."])
         }
     }
 
