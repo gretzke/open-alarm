@@ -126,6 +126,28 @@ extension AlarmListTimelineTests {
         #expect(ringing.countdowns.isEmpty)
     }
 
+    @Test func travelAfterTheOriginalRingDoesNotPromiseTomorrow() throws {
+        var paris = calendar
+        paris.timeZone = try #require(TimeZone(identifier: "Europe/Paris"))
+        let start = try #require(ISO8601DateFormatter().date(from: "2026-12-21T06:30:00Z"))
+        let cutoff = start.addingTimeInterval(30 * 60)
+        let once = WidgetSnapshot.Row(id: UUID(), hour: 7, minute: 0, repeatDays: [], state: .on, canSkip: false, revision: "")
+        let other = daily(9)
+        let snapshot = WidgetSnapshot(publishedAt: start, rings: [
+            .init(alarmID: once.id, isNap: false, name: "", schedule: .wallClock(hour: 7, minute: 0, repeatDays: [])),
+            .init(alarmID: other.id, isNap: false, name: "", schedule: .wallClock(hour: 9, minute: 0, repeatDays: other.repeatDays))
+        ], timeZoneIdentifier: "Europe/London", rows: [once, other])
+        let entries = AlarmListTimeline(snapshot: snapshot, now: start, calendar: paris).entries
+        #expect(entries.first?.countdowns == [other.id: 90])
+        #expect(entries.first { $0.date == cutoff }?.rows == snapshot.rows)
+        #expect(entries.filter { $0.date >= cutoff }.allSatisfy { $0.countdowns.isEmpty })
+
+        let evening = cutoff.addingTimeInterval(14 * 3600) // 22:00 in Paris
+        let stale = AlarmListTimeline(snapshot: snapshot, now: evening, calendar: paris)
+        #expect(stale.entries.first?.rows?.first == once)
+        #expect(stale.entries.allSatisfy { $0.countdowns.isEmpty })
+    }
+
     @Test func onlyEnabledRowsInsideWindowCountDown() {
         let now = Date(timeIntervalSinceReferenceDate: 0)
         let far = daily(10)

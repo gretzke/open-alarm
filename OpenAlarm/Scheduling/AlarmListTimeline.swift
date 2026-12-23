@@ -16,6 +16,7 @@ struct AlarmListTimeline: Sendable {
             reloadAt = now.addingTimeInterval(900)
             return
         }
+        let validUntil = NextRingResolver.validUntil(snapshot, calendar: calendar) ?? .distantFuture
         let first = NextRingResolver.rings(in: snapshot, after: snapshot.publishedAt, calendar: calendar)
         let dates = Dictionary(uniqueKeysWithValues: first.map { ($0.id, $0.date) })
         let horizon = now.addingTimeInterval(48 * 3600)
@@ -46,14 +47,14 @@ struct AlarmListTimeline: Sendable {
             let lead = active.min { $0.date < $1.date }
             while cursor < end && result.count < NextRingTimeline.entryLimit - 1 {
                 var entry = Entry(date: cursor, rows: rows)
-                var next = end
-                if remaining > 0, let lead {
+                var next = cursor < validUntil ? min(end, validUntil) : end
+                if cursor < validUntil, remaining > 0, let lead {
                     for ring in active {
                         entry.countdowns[ring.id] = NextRingTimeline.countdownMinutes(until: ring.date, at: cursor)
                     }
                     let minutes = entry.countdowns[lead.id]
                     if minutes != nil { remaining -= 1 }
-                    next = min(end, NextRingTimeline.nextCountdownBoundary(ringDate: lead.date, minutes: minutes))
+                    next = min(next, NextRingTimeline.nextCountdownBoundary(ringDate: lead.date, minutes: minutes))
                 }
                 result.append(entry)
                 cursor = next
