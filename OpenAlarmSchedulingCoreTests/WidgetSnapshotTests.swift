@@ -152,6 +152,8 @@ final class WidgetSnapshotTests: ActiveOccurrenceTestCase {
         let timeline = NextRingTimeline(snapshot: published, now: before, calendar: .current)
         XCTAssertEqual(timeline.entries.first?.state, .rings(try rings(at: before)))
         XCTAssertEqual(timeline.entries.last, .init(date: deadline, state: .unavailable))
+        XCTAssertNil(timeline.entries.last?.countdownMinutes)
+        XCTAssertTrue(timeline.entries.dropLast().allSatisfy { $0.date < deadline })
         let stale = NextRingTimeline(snapshot: published, now: deadline, calendar: .current)
         XCTAssertEqual(stale.entries, [.init(date: deadline, state: .unavailable)])
         XCTAssertEqual(stale.reloadAt, deadline.addingTimeInterval(900))

@@ -320,6 +320,7 @@
 "action_close" = "Close";
 
 "widget_next_alarm" = "Next Alarm";
+"in %@" = "in %@";
 "widget_no_alarm" = "No alarm";
 "widget_unavailable" = "Alarm data unavailable";
 "widget_sample_name" = "Early shift";

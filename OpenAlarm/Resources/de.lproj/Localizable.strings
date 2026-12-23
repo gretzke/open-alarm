@@ -320,6 +320,7 @@
 "action_close" = "Schließen";
 
 "widget_next_alarm" = "Nächster Wecker";
+"in %@" = "in %@";
 "widget_no_alarm" = "Kein Alarm";
 "widget_unavailable" = "Alarmdaten nicht verfügbar";
 "widget_sample_name" = "Frühschicht";

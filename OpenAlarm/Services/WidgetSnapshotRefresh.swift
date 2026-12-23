@@ -151,8 +151,10 @@ enum WidgetSnapshotRefresh {
             return listSeed(state)
         case "none": rings = []
         case "one": rings = [single]
-        case "next-2h", "next-1h", "next-40m", "next-9h30", "next-many":
-            let minutes: [Double] = ["next-1h": [62], "next-40m": [41], "next-9h30": [571], "next-many": [136, 226, 736]][state] ?? [136]
+        case "next-2h", "next-1h", "next-40m", "next-9h30", "next-539m", "next-many":
+            let minutes: [Double] = [
+                "next-1h": [62], "next-40m": [41], "next-9h30": [571], "next-539m": [539], "next-many": [136, 226, 736]
+            ][state] ?? [136]
             let calendar = Calendar.current
             rings = minutes.map {
                 let time = calendar.dateComponents([.hour, .minute], from: now.addingTimeInterval($0 * 60))

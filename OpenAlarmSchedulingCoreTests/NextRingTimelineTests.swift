@@ -134,31 +134,26 @@ struct NextRingTimelineTests {
             fixed(now.addingTimeInterval(2000))
         ])
         let timeline = NextRingTimeline(snapshot: snapshot, now: now, calendar: calendar)
-        #expect(timeline.entries.map { $0.date.timeIntervalSince(now) } == [0, 1000, 2000, 3600, 4000, 90000, 172800])
+        let dates = timeline.entries.map { $0.date.timeIntervalSince(now) }
+        #expect(Set(dates).isSuperset(of: [0, 1000, 2000, 3600, 4000, 90000, 172800]))
+        #expect(dates.filter { $0 == 3600 }.count == 1)
         guard case .rings(let rings) = timeline.entries.first?.state else {
             Issue.record("Expected initial rings")
             return
         }
         #expect(rings.map { $0.date.timeIntervalSince(now) } == [1000, 2000])
-        #expect(timeline.entries[4].state == .empty)
+        #expect(timeline.entries.first { $0.date == now.addingTimeInterval(4000) }?.state == .empty)
         #expect(timeline.entries.last?.state == .unavailable)
         #expect(timeline.reloadAt == now.addingTimeInterval(3600))
-        let crowded = WidgetSnapshot(publishedAt: now, rings: (1...30).map { fixed(now.addingTimeInterval(Double($0 * 60))) })
+        let crowded = WidgetSnapshot(publishedAt: now, rings: (1...601).map { fixed(now.addingTimeInterval(Double($0 * 3))) })
         let capped = NextRingTimeline(snapshot: crowded, now: now, calendar: calendar)
-        #expect(capped.entries.count == 22)
-        #expect(capped.entries.last == .init(date: now.addingTimeInterval(1260), state: .unavailable))
-        #expect(capped.reloadAt == now.addingTimeInterval(960))
+        #expect(capped.entries.count == 600)
+        #expect(capped.entries.last == .init(date: now.addingTimeInterval(1797), state: .unavailable))
+        #expect(capped.reloadAt == now.addingTimeInterval(1497))
         if case .rings(let first) = capped.entries[0].state { #expect(first.count == 3) }
         let missing = NextRingTimeline(snapshot: nil, now: now, calendar: calendar)
         #expect(missing.entries == [.init(date: now, state: .unavailable)])
         #expect(missing.reloadAt == now.addingTimeInterval(900))
-    }
-
-    private func countdowns(_ timeline: NextRingTimeline, from now: Date) -> [TimeInterval: Bool] {
-        Dictionary(uniqueKeysWithValues: timeline.entries.compactMap { entry in
-            guard case .rings(let rings) = entry.state, let lead = rings.first else { return nil }
-            return (entry.date.timeIntervalSince(now), NextRingTimeline.showsCountdown(for: lead, at: entry.date))
-        })
     }
 
     private func timeline(_ offsets: [TimeInterval], from now: Date, zone: String = "UTC") throws -> NextRingTimeline {
@@ -166,30 +161,43 @@ struct NextRingTimelineTests {
         return try NextRingTimeline(snapshot: snapshot, now: now, calendar: calendar(zone))
     }
 
+    @Test func minutesAlignToTheRing() throws {
+        let now = try instant("2026-12-21T04:44:37Z")
+        let ring = try instant("2026-12-21T07:00:00Z")
+        let entries = try timeline([ring.timeIntervalSince(now)], from: now).entries
+        #expect(entries.first?.date == now)
+        #expect(entries.compactMap(\.countdownMinutes) == Array((1...136).reversed()))
+        let boundaries = (0...135).reversed().map { ring.addingTimeInterval(-Double($0 * 60)) }
+        #expect(entries.dropFirst().prefix(136).map(\.date) == boundaries)
+        #expect(entries.first { $0.date == ring } == .init(date: ring, state: .empty))
+    }
+
     @Test func countdownStartsNineHoursBeforeTheRing() throws {
         let window = NextRingTimeline.countdownWindow
         #expect(window == 32400)
         let now = try instant("2026-12-21T04:00:00Z")
-        let later = try timeline([36000], from: now)
-        #expect(later.entries.prefix(3).map { $0.date.timeIntervalSince(now) } == [0, 3600, 36000])
-        #expect(countdowns(later, from: now) == [0: false, 3600: true])
-        #expect(try countdowns(timeline([window + 1], from: now), from: now) == [0: false, 1: true])
+        for delay in [3600.0, 1] {
+            let later = try timeline([window + delay], from: now)
+            #expect(later.entries.prefix(2).map(\.date) == [now, now.addingTimeInterval(delay)])
+            #expect(later.entries.prefix(2).map(\.countdownMinutes) == [nil, 540])
+        }
         for offset in [window, 7200, 1] {
             let near = try timeline([offset], from: now)
-            #expect(near.entries.prefix(2).map { $0.date.timeIntervalSince(now) } == [0, offset])
-            #expect(countdowns(near, from: now) == [0: true])
+            #expect(near.entries.first?.countdownMinutes == Int(ceil(offset / 60)))
+            #expect(near.entries.first { $0.state == .empty }?.date == now.addingTimeInterval(offset))
         }
         let ring = NextRing(id: UUID(), isNap: false, name: "", date: now, isFixed: true)
-        #expect(!NextRingTimeline.showsCountdown(for: ring, at: now))
-        #expect(!NextRingTimeline.showsCountdown(for: ring, at: now.addingTimeInterval(1)))
+        #expect(NextRingTimeline.countdownMinutes(for: ring, at: now) == nil)
+        #expect(NextRingTimeline.countdownMinutes(for: ring, at: now.addingTimeInterval(1)) == nil)
     }
 
     @Test func countdownOfTheSecondRing() throws {
         let now = try instant("2026-12-21T04:00:00Z")
         let apart = try timeline([3600, 43200], from: now)
-        #expect(countdowns(apart, from: now) == [0: true, 3600: false, 10800: true])
+        #expect(apart.entries.dropFirst(59).prefix(3).map(\.countdownMinutes) == [1, nil, 540])
+        #expect(apart.entries.dropFirst(61).first?.date == now.addingTimeInterval(10800))
         let close = try timeline([3600, 7200], from: now)
-        #expect(countdowns(close, from: now) == [0: true, 3600: true])
+        #expect(close.entries.dropFirst(59).prefix(2).map(\.countdownMinutes) == [1, 60])
     }
 
     @Test func countdownAtMidnightAndCutoff() throws {
@@ -197,8 +205,8 @@ struct NextRingTimelineTests {
         let midnight = 14400.0
         let ring = midnight + NextRingTimeline.countdownWindow
         let shared = try timeline([ring], from: now)
-        #expect(shared.entries.prefix(3).map { $0.date.timeIntervalSince(now) } == [0, midnight, ring])
-        #expect(countdowns(shared, from: now) == [0: false, midnight: true])
+        #expect(shared.entries.prefix(3).map { $0.date.timeIntervalSince(now) } == [0, midnight, midnight + 60])
+        #expect(shared.entries.prefix(2).map(\.countdownMinutes) == [nil, 540])
 
         for offset in [3600.0, 3599, 3601] {
             var projection = wall(6, 0)
@@ -214,16 +222,42 @@ struct NextRingTimelineTests {
 
     @Test func countdownsStayWithinTheEntryCap() throws {
         let now = try instant("2026-12-21T00:00:00Z")
-        // Each ring needs an entry for its countdown and one for its time.
-        let full = try timeline([9.5, 19, 28.5, 38, 47.5].map { $0 * 3600 }, from: now)
-        #expect(full.entries.count > 11)
-        #expect(full.entries.last == .init(date: now.addingTimeInterval(172800), state: .unavailable))
-        let sparse = try timeline([36000, 86400, 136800], from: now)
-        #expect(sparse.entries.last == .init(date: now.addingTimeInterval(172800), state: .unavailable))
-        #expect(countdowns(sparse, from: now)
-            == [0: false, 3600: true, 36000: false, 54000: true, 86400: false, 104400: true])
-        for timeline in [full, sparse] {
-            #expect(zip(timeline.entries, timeline.entries.dropFirst()).allSatisfy { $0.date < $1.date })
+        for hours in [[9.5, 19], [9.5, 19, 28.5, 38, 47.5], [10, 24, 38], [28, 37.5]] {
+            let offsets = hours.map { $0 * 3600 }
+            let entries = try timeline(offsets, from: now).entries
+            #expect(entries.count <= 600)
+            #expect(entries.last == .init(date: now.addingTimeInterval(172800), state: .unavailable))
+            #expect(entries.compactMap(\.countdownMinutes) == Array((1...540).reversed()))
+            #expect(zip(entries, entries.dropFirst()).allSatisfy { $0.date < $1.date })
+            let coarse = entries.filter { $0.date >= now.addingTimeInterval(offsets[0]) }
+            #expect(coarse.allSatisfy { $0.countdownMinutes == nil })
+            #expect(Set(coarse.map { $0.date.timeIntervalSince(now) }).isSuperset(of: offsets))
+        }
+    }
+
+    @Test(arguments: [1, 5])
+    func dailyTimelineBuildTime(count: Int) throws {
+        let now = try instant("2026-12-21T00:00:00Z")
+        let zone = try calendar("UTC")
+        let snapshot = WidgetSnapshot(publishedAt: now, rings: (0..<count).map { wall(9 + $0, 0) })
+        let start = ContinuousClock.now
+        let entries = NextRingTimeline(snapshot: snapshot, now: now, calendar: zone).entries
+        print("Timeline for \(count) daily alarms took \(start.duration(to: .now)) for \(entries.count) entries")
+        #expect(entries.compactMap(\.countdownMinutes).count == 540)
+    }
+
+    @Test(arguments: ["en", "de"])
+    func countdownText(language: String) {
+        let locale = Locale(identifier: language)
+        let values = [135, 61, 60, 59, 45, 1]
+        let narrow = values.map { NextRingTimeline.countdownText(minutes: $0, locale: locale, width: .narrow) }
+        let condensed = values.map { NextRingTimeline.countdownText(minutes: $0, locale: locale, width: .condensedAbbreviated) }
+        if language == "en" {
+            #expect(narrow == ["2h 15m", "1h 1m", "1h", "59m", "45m", "1m"])
+            #expect(condensed == ["2 hr 15 min", "1 hr 1 min", "1 hr", "59 min", "45 min", "1 min"])
+        } else {
+            #expect(narrow == ["2h 15min", "1h 1min", "1h", "59min", "45min", "1min"])
+            #expect(condensed == ["2 Std. 15 Min.", "1 Std. 1 Min.", "1 Std.", "59 Min.", "45 Min.", "1 Min."])
         }
     }
 

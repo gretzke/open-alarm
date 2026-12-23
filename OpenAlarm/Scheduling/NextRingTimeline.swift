@@ -82,12 +82,25 @@ struct NextRingTimeline: Sendable {
     struct Entry: Equatable, Sendable {
         let date: Date
         let state: State
+        var countdownMinutes: Int? = nil
     }
 
     static let countdownWindow: TimeInterval = 9 * 3600
 
+    private static let minuteBudget = 540
+    private static let entryLimit = 600
+
     static func showsCountdown(for ring: NextRing, at date: Date) -> Bool {
         ring.date > date && ring.date.timeIntervalSince(date) <= countdownWindow
+    }
+
+    static func countdownMinutes(for ring: NextRing, at date: Date) -> Int? {
+        guard showsCountdown(for: ring, at: date) else { return nil }
+        return Int(ceil(ring.date.timeIntervalSince(date) / 60))
+    }
+
+    static func countdownText(minutes: Int, locale: Locale, width: Duration.UnitsFormatStyle.UnitWidth) -> String {
+        Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: width).locale(locale))
     }
 
     let entries: [Entry]
@@ -103,12 +116,32 @@ struct NextRingTimeline: Sendable {
         let horizon = min(now.addingTimeInterval(48 * 3600), cutoff)
         var cursor = now
         var result: [Entry] = []
-        while cursor < horizon && result.count < 21 {
+        var remaining = Self.minuteBudget
+        // Reserve the last slot for the cutoff. The lead can only change at
+        // its ring date because the horizon already accounts for deadlines.
+        while cursor < horizon && result.count < Self.entryLimit - 1 {
             let rings = NextRingResolver.rings(in: snapshot, after: cursor, calendar: calendar)
-            result.append(Entry(date: cursor, state: rings.isEmpty ? .empty : .rings(Array(rings.prefix(3)))))
-            let midnight = calendar.dateInterval(of: .day, for: cursor)?.end ?? horizon
-            let boundaries = rings.first.map { [$0.date.addingTimeInterval(-Self.countdownWindow), $0.date] } ?? []
-            cursor = min(horizon, midnight, boundaries.first { $0 > cursor } ?? horizon)
+            let state: State = rings.isEmpty ? .empty : .rings(Array(rings.prefix(3)))
+            let end = min(rings.first?.date ?? horizon, horizon)
+            var midnight = calendar.dateInterval(of: .day, for: cursor)?.end ?? horizon
+            repeat {
+                var next = min(end, midnight)
+                var minutes: Int?
+                if remaining > 0, let lead = rings.first {
+                    minutes = Self.countdownMinutes(for: lead, at: cursor)
+                    if let minutes {
+                        remaining -= 1
+                        next = min(next, lead.date.addingTimeInterval(-Double(minutes - 1) * 60))
+                    } else {
+                        next = min(next, lead.date.addingTimeInterval(-Self.countdownWindow))
+                    }
+                }
+                result.append(Entry(date: cursor, state: state, countdownMinutes: minutes))
+                cursor = next
+                if cursor == midnight {
+                    midnight = calendar.dateInterval(of: .day, for: cursor)?.end ?? horizon
+                }
+            } while cursor < end && result.count < Self.entryLimit - 1
         }
         result.append(Entry(date: cursor, state: .unavailable))
         entries = result

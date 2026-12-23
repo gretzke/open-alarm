@@ -43,15 +43,16 @@ private extension NextRing {
     var time: String { date.formatted(date: .omitted, time: .shortened) }
 }
 
-/// Counts down by itself between timeline entries. A date range with
-/// components stays at its first value in a widget. The offset counts, and
-/// is negative until the ring.
 private struct RingCountdown: View {
-    let ring: NextRing
+    let minutes: Int
+    let locale: Locale
+    var width: Duration.UnitsFormatStyle.UnitWidth = .condensedAbbreviated
+    var circular = false
 
     var text: Text {
-        Text(.durationOffset(to: ring.date),
-             format: .units(allowed: [.hours, .minutes], width: .narrow, fractionalPart: .hide(rounded: .towardZero)))
+        let duration = NextRingTimeline.countdownText(minutes: minutes, locale: locale, width: width)
+        if circular { return Text(verbatim: duration) }
+        return Text("in \(duration)", comment: "Time remaining until the next alarm. The placeholder is a duration.")
     }
 
     var body: some View { text.lineLimit(1) }
@@ -70,9 +71,10 @@ struct NextAlarmView: View {
             if case .rings(let rings) = entry.state, let lead = rings.first {
                 if home {
                     HomeRings(lead: lead, later: family == .systemMedium ? Array(rings.dropFirst()) : [],
-                              medium: family == .systemMedium, reference: entry.date, ink: ink)
+                              medium: family == .systemMedium, reference: entry.date,
+                              minutes: entry.countdownMinutes, ink: ink)
                 } else {
-                    LockRing(ring: lead, family: family, reference: entry.date)
+                    LockRing(ring: lead, family: family, reference: entry.date, minutes: entry.countdownMinutes)
                 }
             } else {
                 WidgetStatus(empty: entry.state == .empty, family: family, ink: ink)
@@ -160,15 +162,16 @@ private struct LockRing: View {
     let ring: NextRing
     let family: WidgetFamily
     let reference: Date
+    let minutes: Int?
+    @Environment(\.locale) private var locale
 
     var body: some View {
         let circle = family == .accessoryCircular
-        let counting = NextRingTimeline.showsCountdown(for: ring, at: reference)
         if family == .accessoryInline {
             Label {
                 let time = ring.isFixed ? Text(ring.date, style: .time) : Text(verbatim: ring.time)
-                if counting {
-                    Text("\(time) · \(RingCountdown(ring: ring).text)")
+                if let minutes {
+                    Text("\(time) · \(RingCountdown(minutes: minutes, locale: locale, width: .narrow).text)")
                 } else {
                     Text("\(ring.day(from: reference, compact: true)) \(time)")
                 }
@@ -186,8 +189,8 @@ private struct LockRing: View {
                     RingTime(ring: ring, size: 21 * scale, circle: true)
                         .frame(width: 62 * scale, height: 24 * scale)
                     Group {
-                        if counting {
-                            RingCountdown(ring: ring)
+                        if let minutes {
+                            RingCountdown(minutes: minutes, locale: locale, width: .narrow, circular: true)
                         } else {
                             Text(verbatim: ring.day(from: reference, compact: true))
                         }
@@ -201,7 +204,7 @@ private struct LockRing: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 3) {
-                RingDay(ring: ring, reference: reference, size: 15, symbol: 18, counting: counting)
+                RingDay(ring: ring, reference: reference, size: 15, symbol: 18, minutes: minutes)
                 RingTime(ring: ring, size: 40).frame(height: 45)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -215,14 +218,15 @@ private struct RingDay: View {
     let size: CGFloat
     let symbol: CGFloat?
     var gap: CGFloat = 5
-    var counting = false
+    var minutes: Int?
+    @Environment(\.locale) private var locale
 
     var body: some View {
         HStack(spacing: gap) {
             if let symbol { Image(systemName: ring.symbol).font(.system(size: symbol)) }
             Group {
-                if counting {
-                    RingCountdown(ring: ring).minimumScaleFactor(0.8)
+                if let minutes {
+                    RingCountdown(minutes: minutes, locale: locale).minimumScaleFactor(0.8)
                 } else {
                     ViewThatFits(in: .horizontal) {
                         Text(verbatim: ring.day(from: reference)).fixedSize()
@@ -241,6 +245,8 @@ private struct HomeRings: View {
     let later: [NextRing]
     let medium: Bool
     let reference: Date
+    let minutes: Int?
+    @Environment(\.locale) private var locale
     let ink: WidgetInk
     @ScaledMetric(relativeTo: .largeTitle) var timeScale = 1.0
     @ScaledMetric(relativeTo: .headline) var dayScale = 1.0
@@ -257,9 +263,8 @@ private struct HomeRings: View {
                 let daySize = min((single ? 18 : 16) * dayScale, 21)
                 let timeSize = (single ? 59 : medium ? 53 : 49) * timeScale
                 let spacing: CGFloat = single ? 8 : 9
-                let counting = NextRingTimeline.showsCountdown(for: lead, at: reference)
                 let countdownSize = min(nameSize, 21)
-                let countdown = counting ? ceil(countdownSize * 1.2) + spacing : 0
+                let countdown = minutes != nil ? ceil(countdownSize * 1.2) + spacing : 0
                 let timeHeight = max(0, min(height - 58 - countdown, max(single ? 62 : 54, timeSize * 1.08)))
                 let name = lead.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 VStack(alignment: .leading, spacing: spacing) {
@@ -269,8 +274,8 @@ private struct HomeRings: View {
                     RingTime(ring: lead, size: timeSize)
                         .frame(height: timeHeight)
                         .foregroundStyle(ink.primary)
-                    if counting {
-                        RingCountdown(ring: lead)
+                    if let minutes {
+                        RingCountdown(minutes: minutes, locale: locale)
                             .font(.system(size: countdownSize, weight: .medium, design: .rounded))
                             .minimumScaleFactor(0.8)
                             .foregroundStyle(ink.secondary)
