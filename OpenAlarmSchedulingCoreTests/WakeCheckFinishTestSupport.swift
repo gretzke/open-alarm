@@ -504,6 +504,9 @@ class ActiveOccurrenceTestCase: WakeCheckFinishTestCase {
             try? manager.stop(id: slot)
             try? manager.cancel(id: slot)
         }
+        AlarmIntentLifecycle.removeMissedCheckNotification(
+            for: parentID, persistence: persistence, remove: notifications.cancelNotification
+        )
         await AlarmIntentLifecycle.restoreRegularRing(
             parentID: parentID, intentID: id, persistence: persistence, alarmManager: manager, defaults: defaults
         )

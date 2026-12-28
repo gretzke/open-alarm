@@ -1710,10 +1710,10 @@ final class AlarmStore: ObservableObject {
         if wakeUpCheckConfirmationPresentation?.id == alarm.id {
             wakeUpCheckConfirmationPresentation = nil
         }
-        // The delivered notification of a missed check must not confirm the next one.
-        if let session = wakeCheckSessions[alarm.id], session.deadlineAt <= .now {
-            wakeCheckNotificationService.cancelNotification(id: session.notificationID)
-        }
+        // Fallback for a ring that ran no app code.
+        AlarmIntentLifecycle.removeMissedCheckNotification(
+            for: alarm.id, persistence: persistence, remove: wakeCheckNotificationService.cancelNotification
+        )
         disarmPresentation = DisarmPresentation(
             id: alarms[index].id,
             alarm: alarm,
@@ -2616,6 +2616,9 @@ final class AlarmStore: ObservableObject {
             if let parent = resolveParentAlarm(for: entry.id)?.alarm {
                 AlarmIntentLifecycle.recordRing(
                     entry.id, for: parent, alarmManager: alarmManager, defaults: defaults, registrations: incoming
+                )
+                AlarmIntentLifecycle.removeMissedCheckNotification(
+                    for: parent.id, persistence: persistence, remove: wakeCheckNotificationService.cancelNotification
                 )
             }
         }

@@ -84,6 +84,7 @@ struct StopIntent: LiveActivityIntent {
                     IntentDiagnostics.log("StopIntent backstop cleared parent=\(parentID.uuidString) id=\(backstopID.uuidString) reason=no-protection")
                 }
             }
+            await AlarmIntentLifecycle.removeMissedCheckNotification(for: parentID, persistence: persistence)
             await AlarmIntentLifecycle.restoreRegularRing(
                 parentID: parentID, intentID: id, persistence: persistence, alarmManager: AlarmKitScheduler()
             )

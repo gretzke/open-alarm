@@ -275,10 +275,7 @@ enum AlarmIntentLifecycle {
                 cancelForRestore(backup, alarmManager: alarmManager, defaults: defaults)
             }
         }
-        #if os(iOS)
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [session.notificationID])
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [session.notificationID])
-        #endif
+        removeNotification(id: session.notificationID)
         sessions[alarm.id] = nil
         persistence.saveWakeCheckSessions(sessions)
         saveGraceAppliedIDs(loadGraceAppliedIDs(defaults: defaults).subtracting([alarm.id]), defaults: defaults)
@@ -286,6 +283,24 @@ enum AlarmIntentLifecycle {
             persistence.loadPendingWakeUpCheckShowConfirmUIIDs().subtracting([alarm.id])
         )
         if alarm.lifecycleState == .awaitingWakeCheck { alarm.lifecycleState = .scheduled }
+    }
+
+    // A missed check can no longer be confirmed. Its session still owns the backup and the next cycle.
+    @MainActor
+    static func removeMissedCheckNotification(
+        for alarmID: UUID, persistence: AlarmPersistence,
+        remove: @MainActor (String) -> Void = removeNotification
+    ) {
+        guard let session = persistence.loadWakeCheckSessions()[alarmID], session.deadlineAt <= .now else { return }
+        remove(session.notificationID)
+    }
+
+    @MainActor
+    static func removeNotification(id: String) {
+        #if os(iOS)
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        #endif
     }
 
     @MainActor
