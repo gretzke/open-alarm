@@ -1486,6 +1486,11 @@ final class AlarmStore: ObservableObject {
         if changed { saveAlarms() }
     }
 
+    private func hasOpenTasks(for alarmID: UUID) -> Bool {
+        disarmPresentation?.id == alarmID
+            || persistence.loadPendingDisarmAlarmIDs().contains { resolveParentAlarm(for: $0)?.alarm.id == alarmID }
+    }
+
     @discardableResult
     private func endWakeCheckSession(for alarmID: UUID, session: WakeCheckSession, reason: String) -> Bool {
         // Clean up grace tracking
@@ -1494,8 +1499,7 @@ final class AlarmStore: ObservableObject {
         saveGraceAppliedIDs(graceApplied)
 
         wakeCheckNotificationService.cancelNotification(id: session.notificationID)
-        let tasksPending = disarmPresentation?.id == alarmID
-            || persistence.loadPendingDisarmAlarmIDs().contains { resolveParentAlarm(for: $0)?.alarm.id == alarmID }
+        let tasksPending = hasOpenTasks(for: alarmID)
         let keepWeekly = tasksPending && {
             guard let registrations = try? alarmManager.alarms else { return true }
             return registrations.first { $0.id == alarmID }?.schedule?.isRecurring == true
@@ -1703,6 +1707,13 @@ final class AlarmStore: ObservableObject {
         )
         var playbackSettings = settings
         playbackSettings.ringtoneID = ringtone.id
+        if wakeUpCheckConfirmationPresentation?.id == alarm.id {
+            wakeUpCheckConfirmationPresentation = nil
+        }
+        // The delivered notification of a missed check must not confirm the next one.
+        if let session = wakeCheckSessions[alarm.id], session.deadlineAt <= .now {
+            wakeCheckNotificationService.cancelNotification(id: session.notificationID)
+        }
         disarmPresentation = DisarmPresentation(
             id: alarms[index].id,
             alarm: alarm,
@@ -1829,6 +1840,9 @@ final class AlarmStore: ObservableObject {
         var pendingConfirmUIIDs = persistence.loadPendingWakeUpCheckShowConfirmUIIDs()
         pendingConfirmUIIDs.remove(alarmID)
         persistence.savePendingWakeUpCheckShowConfirmUIIDs(pendingConfirmUIIDs)
+        if wakeUpCheckConfirmationPresentation?.id == alarmID {
+            wakeUpCheckConfirmationPresentation = nil
+        }
 
         let checkDelay = WakeUpCheckTimingPolicy.checkDelayInterval(for: settings.wakeUpCheckDelayMinutes)
         let responseTimeout = WakeUpCheckTimingPolicy.responseTimeoutInterval(for: settings.wakeUpCheckResponseTimeoutMinutes)
@@ -2801,21 +2815,16 @@ final class AlarmStore: ObservableObject {
         }
         loggedBlockedConfirmation = false
 
-        let pendingIDs = persistence.loadPendingWakeUpCheckShowConfirmUIIDs()
-        guard let firstID = pendingIDs.first else { return }
+        // Drop requests that can no longer confirm their check, even behind an open confirmation.
+        let storedIDs = persistence.loadPendingWakeUpCheckShowConfirmUIIDs()
+        let pendingIDs = storedIDs.filter { id in
+            guard let session = wakeCheckSessions[id] else { return false }
+            return session.deadlineAt > .now && !hasOpenTasks(for: id)
+        }
+        if pendingIDs != storedIDs { persistence.savePendingWakeUpCheckShowConfirmUIIDs(pendingIDs) }
 
         guard wakeUpCheckConfirmationPresentation == nil else { return }
-
-        guard let session = wakeCheckSessions[firstID] else {
-            // No active session, clear this pending ID
-            var updated = pendingIDs
-            updated.remove(firstID)
-            persistence.savePendingWakeUpCheckShowConfirmUIIDs(updated)
-            return
-        }
-
-        // Remote updates and notification taps can arrive before open recovery.
-        guard Date.now.timeIntervalSince(session.deadlineAt) <= SchedulingConstants.dueBridgeGraceSeconds else { return }
+        guard let firstID = pendingIDs.first, let session = wakeCheckSessions[firstID] else { return }
 
         // Only show confirmation UI after the check delay has passed
         if session.checkAt > .now {
@@ -2853,6 +2862,7 @@ final class AlarmStore: ObservableObject {
         for (alarmID, session) in wakeCheckSessions {
             guard session.checkAt <= .now, session.deadlineAt > .now else { continue }
             guard alarms.contains(where: { $0.id == alarmID }) else { continue }
+            guard !hasOpenTasks(for: alarmID) else { continue }
 
             wakeUpCheckConfirmationPresentation = WakeUpCheckConfirmationPresentation(id: alarmID)
             return

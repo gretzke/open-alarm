@@ -247,10 +247,10 @@ final class FinishedWakeCheckSessionTests: ActiveOccurrenceTestCase {
 
     func testSessionEndsBeforePrimaryRegistration() async throws {
         let o = try await checkWithDefaultsOff(.repeating)
+        try await stopBackup(o)
+        o.store.wakeUpCheckConfirmationPresentation = WakeUpCheckConfirmationPresentation(id: o.id)
         persistence.savePendingWakeUpCheckShowConfirmUIIDs([o.id])
         AlarmIntentLifecycle.saveGraceAppliedIDs([o.id], defaults: defaults)
-        try await stopBackup(o)
-        XCTAssertEqual(o.store.wakeUpCheckConfirmationPresentation?.id, o.id)
         manager.holdID = o.id
         manager.onHold = { [unowned self] in
             defer { manager.releaseSchedule() }
@@ -521,5 +521,99 @@ extension FinishedWakeCheckSessionTests {
         let o = try await storedBackup()
         manager.failRead = true
         try await assertOpenKeepsCheck(o)
+    }
+}
+
+extension FinishedWakeCheckSessionTests {
+    private var blockedConfirmations: Int {
+        IntentDiagnostics.entries(defaults: defaults).filter { $0.contains("wake-check presentation blocked") }.count
+    }
+
+    // iOS delivers the tap before the app becomes visible.
+    private func tapNotification(_ o: Occurrence) async {
+        let blocked = blockedConfirmations
+        visible = false
+        persistence.savePendingWakeUpCheckShowConfirmUIIDs([o.id])
+        NotificationCenter.default.post(name: .wakeUpCheckConfirmationRequested, object: nil)
+        await waitForUpdate { blockedConfirmations > blocked }
+        visible = true
+        await o.store.handleAppOpened()
+    }
+
+    private func assertNoConfirmation(_ o: Occurrence, _ step: String, line: UInt = #line) {
+        XCTAssertNil(o.store.wakeUpCheckConfirmationPresentation, "\(step) shows the confirmation", line: line)
+        XCTAssertTrue(
+            persistence.loadPendingWakeUpCheckShowConfirmUIIDs().isEmpty, "\(step) keeps the request", line: line
+        )
+    }
+
+    private func assertNextCheckWaits(_ o: Occurrence, line: UInt = #line) throws {
+        let session = try XCTUnwrap(o.store.wakeCheckSessions[o.id], line: line)
+        XCTAssertEqual(session.cycle, 2, line: line)
+        XCTAssertGreaterThan(session.checkAt, .now, line: line)
+        assertNoConfirmation(o, "Next check", line: line)
+    }
+
+    private func firstNotificationWasCancelled(_ o: Occurrence) -> Bool {
+        notifications.changes.contains(WakeUpCheckNotificationConstants.notificationID(alarmID: o.id, cycle: 1))
+    }
+
+    func testMissedCheckTapDuringTasksDoesNotOpenNextCheck() async throws {
+        let o = try await checking(.repeating)
+        XCTAssertFalse(firstNotificationWasCancelled(o))
+        try await stopBackup(o)
+        XCTAssertTrue(firstNotificationWasCancelled(o), "Tasks keep the notification of the missed check")
+        await tapNotification(o)
+        assertNoConfirmation(o, "Tap during tasks")
+        XCTAssertEqual(o.store.disarmPresentation?.id, o.id)
+        await o.store.completeDisarmChallenge(for: o.id)
+        try assertNextCheckWaits(o)
+        await o.store.handleAppOpened()
+        try assertNextCheckWaits(o)
+    }
+
+    func testConfirmationOnScreenClosesWhenMissedCheckTasksOpen() async throws {
+        let o = try await checking(.repeating)
+        try setDeadline(o.id, remaining: 30)
+        await o.store.handleAppOpened()
+        XCTAssertEqual(o.store.wakeUpCheckConfirmationPresentation?.id, o.id)
+        try await stopBackup(o)
+        assertNoConfirmation(o, "Tasks of the missed check")
+        XCTAssertEqual(o.store.disarmPresentation?.id, o.id)
+        await o.store.completeDisarmChallenge(for: o.id)
+        try assertNextCheckWaits(o)
+    }
+
+    func testExpiredCheckTapShowsNothing() async throws {
+        let o = try await checking(.repeating)
+        try setDeadline(o.id, remaining: -60)
+        await tapNotification(o)
+        assertNoConfirmation(o, "Tap after the deadline")
+        XCTAssertNil(o.store.disarmPresentation)
+        XCTAssertEqual(o.store.wakeCheckSessions[o.id]?.cycle, 1)
+        XCTAssertEqual(persistence.loadWakeCheckSessions()[o.id]?.cycle, 1)
+    }
+
+    func testTapDuringOpenTasksInsideWindowShowsNothing() async throws {
+        let o = try await checking(.repeating)
+        try setDeadline(o.id, remaining: 30)
+        try await ring(o, observed: false)
+        try await stopForTasks(o)
+        assertNoConfirmation(o, "Opening the tasks")
+        XCTAssertFalse(firstNotificationWasCancelled(o))
+        await tapNotification(o)
+        assertNoConfirmation(o, "Tap during tasks")
+        await o.store.handleAppOpened()
+        assertNoConfirmation(o, "App open during tasks")
+        XCTAssertEqual(o.store.disarmPresentation?.id, o.id)
+        XCTAssertEqual(o.store.wakeCheckSessions[o.id]?.cycle, 1)
+    }
+
+    func testNewSessionClosesOldConfirmation() async throws {
+        let o = try await checking(.repeating)
+        try await stopBackup(o)
+        o.store.wakeUpCheckConfirmationPresentation = WakeUpCheckConfirmationPresentation(id: o.id)
+        await o.store.completeDisarmChallenge(for: o.id)
+        try assertNextCheckWaits(o)
     }
 }
